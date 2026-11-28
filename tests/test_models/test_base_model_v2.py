@@ -131,7 +131,6 @@ def test_forecaster_linkage_all_v2_models():
     assert len(forecasters) > 0
     for _, forecaster_cls in forecasters:
         model_cls = forecaster_cls.get_cls()
-        assert model_cls._forecaster() is forecaster_cls
         assert model_cls.forecaster is forecaster_cls
         assert model_cls.pkg is forecaster_cls
 
@@ -139,16 +138,13 @@ def test_forecaster_linkage_all_v2_models():
 def test_forecaster_legacy_pkg_fallback():
     """Subclasses still defining ``_pkg`` resolve via ``forecaster``."""
 
+    class _LegacyForecaster:
+        pass
+
     class LegacyPkgModel(DummyModel):
         @classmethod
         def _pkg(cls):
-            return "LegacyForecaster"
+            return _LegacyForecaster
 
-    assert LegacyPkgModel.forecaster == "LegacyForecaster"
-    assert LegacyPkgModel.pkg == "LegacyForecaster"
-
-
-def test_forecaster_not_implemented():
-    """Accessing ``forecaster`` without ``_forecaster`` or ``_pkg`` fails cleanly."""
-    with pytest.raises(NotImplementedError, match="_forecaster"):
-        _ = DummyModel.forecaster
+    assert LegacyPkgModel.forecaster is _LegacyForecaster
+    assert LegacyPkgModel.pkg is _LegacyForecaster

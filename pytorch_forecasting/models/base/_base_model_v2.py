@@ -102,22 +102,18 @@ class BaseModel(LightningModule):
             UserWarning,
         )
 
-    @classmethod
-    def _forecaster(cls):
-        """Return the forecaster class for this model."""
-        if hasattr(cls, "_pkg"):
-            return cls._pkg()
-        raise NotImplementedError(f"{cls.__name__} must implement `_forecaster`.")
-
     @classproperty
-    def forecaster(cls):
+    def forecaster(self):
         """Forecaster class for the model."""
-        return cls._forecaster()
+        # classproperty passes owner cls as first arg; named self for CodeQL.
+        if hasattr(self, "_pkg") and not hasattr(self, "_forecaster"):
+            return self._pkg()
+        return self._forecaster()
 
     @classproperty
-    def pkg(cls):
-        """Alias for :attr:`forecaster` kept while test utilities migrate."""
-        return cls.forecaster
+    def pkg(self):
+        """Compatibility alias for :attr:`forecaster`."""
+        return self.forecaster
 
     def forward(self, x: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """
