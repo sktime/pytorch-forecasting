@@ -131,7 +131,7 @@ class Metric(LightningMetric):
             if y_pred.size(2) > 1:  # single dimension means all quantiles are the same
                 assert quantiles is not None, "quantiles are not defined"
                 y_pred = torch.quantile(
-                    y_pred, torch.tensor(quantiles, device=y_pred.device), dim=2
+                    y_pred, y_pred.new_tensor(quantiles), dim=2
                 ).permute(1, 2, 0)
             return y_pred
         else:
@@ -1123,7 +1123,7 @@ class DistributionLoss(MultiHorizonMetric):
         except NotImplementedError:  # resort to derive quantiles empirically
             samples = torch.sort(self.sample(y_pred, n_samples), -1).values
             quantiles = torch.quantile(
-                samples, torch.tensor(quantiles, device=samples.device), dim=2
+                samples, samples.new_tensor(quantiles), dim=2
             ).permute(1, 2, 0)
         return quantiles
 
