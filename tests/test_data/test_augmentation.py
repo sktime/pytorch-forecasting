@@ -159,7 +159,7 @@ def _make_dm(n_series=6, n_steps=40, **kwargs):
         num=["x"],
     )
     defaults = dict(
-        time_series_dataset=ts,
+        time_series=ts,
         context_length=8,
         prediction_length=4,
         batch_size=4,
@@ -554,7 +554,7 @@ def _make_labelled_dm(n_per_label=3, n_labels=2, **kwargs):
         static=["label"],
     )
     defaults = dict(
-        time_series_dataset=ts,
+        time_series=ts,
         context_length=8,
         prediction_length=4,
         batch_size=4,
