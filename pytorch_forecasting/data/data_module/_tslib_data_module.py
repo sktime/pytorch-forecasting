@@ -71,6 +71,84 @@ class _TslibDataset(Dataset):
     def __len__(self) -> int:
         return len(self.windows)
 
+    def __getitem__(self, idx: int) -> dict[str, Any]:
+        """
+        Get the processed dataset item at the given index.
+
+        Parameters
+        ----------
+        idx : int
+            The index of the dataset item to be retrieved.
+
+        Returns
+        -------
+        x : dict[str, torch.Tensor]
+            Dict containing processed inputs for the model, with the following keys:
+
+            * ``history_cont`` : torch.Tensor of shape
+                                    (context_length, n_history_cont_features)
+                Continuous features for the encoder (historical data).
+            * ``history_cat`` : torch.Tensor of shape
+                                    (context_length, n_history_cat_features)
+                Categorical features for the encoder (historical data).
+            * ``future_cont`` : torch.Tensor of shape
+                                    (prediction_length, n_future_cont_features)
+                Known continuous features for the decoder (future data).
+            * ``future_cat`` : torch.Tensor of shape
+                                    (prediction_length, n_future_cat_features)
+                Known categorical features for the decoder (future data).
+            * ``history_length`` : torch.Tensor of shape (1,)
+                Length of the encoder sequence.
+            * ``future_length`` : torch.Tensor of shape (1,)
+                Length of the decoder sequence.
+            * ``history_mask`` : torch.Tensor of shape (context_length,)
+                Boolean mask indicating valid encoder time points.
+            * ``future_mask`` : torch.Tensor of shape (prediction_length,)
+                Boolean mask indicating valid decoder time points.
+            * ``groups`` : torch.Tensor of shape (1,)
+                Group identifier for the time series instance.
+            * ``history_time_idx`` : torch.Tensor of shape (context_length,)
+                Time indices for the encoder sequence.
+            * ``future_time_idx`` : torch.Tensor of shape (prediction_length,)
+                Time indices for the decoder sequence.
+            * ``prediction_start_idx`` : torch.Tensor of shape (1,)
+                First position within the series that the future window predicts.
+            * ``history_target`` : torch.Tensor of shape (context_length,)
+                Historical target values for the encoder sequence.
+            * ``future_target`` : torch.Tensor of shape (prediction_length,)
+                Target values for the decoder sequence.
+            * ``future_target_len`` : torch.Tensor of shape (1,)
+                Length of the decoder target sequence.
+
+            Optional fields, depending on dataset configuration:
+
+            * ``history_relative_time_idx`` : torch.Tensor of shape (context_length,),
+                                                optional
+                Relative time indices for the encoder sequence, present if
+                `add_relative_time_idx` is True.
+            * ``future_relative_time_idx`` : torch.Tensor of shape (prediction_length,),
+                                                optional
+                Relative time indices for the decoder sequence, present if
+                `add_relative_time_idx` is True.
+            * ``static_categorical_features`` : torch.Tensor of shape
+                                                (1, n_static_features), optional
+                Static categorical features if available.
+            * ``static_continuous_features`` : torch.Tensor of shape
+                                                (1, n_static_features), optional
+                Static continuous features if available.
+            * ``target_scale`` : torch.Tensor of shape (1,), optional
+                Scaling factor for the target values if provided by the dataset.
+
+        y : torch.Tensor or list of torch.Tensor
+            Target values for the decoder sequence.
+            If ``n_targets`` > 1, a list of tensors each of shape (prediction_length,)
+            is returned. Otherwise, a tensor of shape (prediction_length,) is returned.
+        """
+        window = self._slice_window(idx)
+        if self.augmentation:
+            window = self._augment(window)
+        return self._assemble(window)
+
     @property
     def rng(self) -> torch.Generator:
         """Random source the augmentation transforms draw from.
@@ -302,84 +380,6 @@ class _TslibDataset(Dataset):
             y = y.squeeze(-1)
 
         return x, y
-
-    def __getitem__(self, idx: int) -> dict[str, Any]:
-        """
-        Get the processed dataset item at the given index.
-
-        Parameters
-        ----------
-        idx : int
-            The index of the dataset item to be retrieved.
-
-        Returns
-        -------
-        x : dict[str, torch.Tensor]
-            Dict containing processed inputs for the model, with the following keys:
-
-            * ``history_cont`` : torch.Tensor of shape
-                                    (context_length, n_history_cont_features)
-                Continuous features for the encoder (historical data).
-            * ``history_cat`` : torch.Tensor of shape
-                                    (context_length, n_history_cat_features)
-                Categorical features for the encoder (historical data).
-            * ``future_cont`` : torch.Tensor of shape
-                                    (prediction_length, n_future_cont_features)
-                Known continuous features for the decoder (future data).
-            * ``future_cat`` : torch.Tensor of shape
-                                    (prediction_length, n_future_cat_features)
-                Known categorical features for the decoder (future data).
-            * ``history_length`` : torch.Tensor of shape (1,)
-                Length of the encoder sequence.
-            * ``future_length`` : torch.Tensor of shape (1,)
-                Length of the decoder sequence.
-            * ``history_mask`` : torch.Tensor of shape (context_length,)
-                Boolean mask indicating valid encoder time points.
-            * ``future_mask`` : torch.Tensor of shape (prediction_length,)
-                Boolean mask indicating valid decoder time points.
-            * ``groups`` : torch.Tensor of shape (1,)
-                Group identifier for the time series instance.
-            * ``history_time_idx`` : torch.Tensor of shape (context_length,)
-                Time indices for the encoder sequence.
-            * ``future_time_idx`` : torch.Tensor of shape (prediction_length,)
-                Time indices for the decoder sequence.
-            * ``prediction_start_idx`` : torch.Tensor of shape (1,)
-                First position within the series that the future window predicts.
-            * ``history_target`` : torch.Tensor of shape (context_length,)
-                Historical target values for the encoder sequence.
-            * ``future_target`` : torch.Tensor of shape (prediction_length,)
-                Target values for the decoder sequence.
-            * ``future_target_len`` : torch.Tensor of shape (1,)
-                Length of the decoder target sequence.
-
-            Optional fields, depending on dataset configuration:
-
-            * ``history_relative_time_idx`` : torch.Tensor of shape (context_length,),
-                                                optional
-                Relative time indices for the encoder sequence, present if
-                `add_relative_time_idx` is True.
-            * ``future_relative_time_idx`` : torch.Tensor of shape (prediction_length,),
-                                                optional
-                Relative time indices for the decoder sequence, present if
-                `add_relative_time_idx` is True.
-            * ``static_categorical_features`` : torch.Tensor of shape
-                                                (1, n_static_features), optional
-                Static categorical features if available.
-            * ``static_continuous_features`` : torch.Tensor of shape
-                                                (1, n_static_features), optional
-                Static continuous features if available.
-            * ``target_scale`` : torch.Tensor of shape (1,), optional
-                Scaling factor for the target values if provided by the dataset.
-
-        y : torch.Tensor or list of torch.Tensor
-            Target values for the decoder sequence.
-            If ``n_targets`` > 1, a list of tensors each of shape (prediction_length,)
-            is returned. Otherwise, a tensor of shape (prediction_length,) is returned.
-        """
-        window = self._slice_window(idx)
-        if self.augmentation:
-            window = self._augment(window)
-        return self._assemble(window)
 
 
 class TslibDataModule(LightningDataModule):
