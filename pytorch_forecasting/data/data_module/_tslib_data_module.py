@@ -21,6 +21,7 @@ from pytorch_forecasting.data.data_module.base_data_module import (
 from pytorch_forecasting.data.encoders import (
     EncoderNormalizer,
     MultiNormalizer,
+    NaNLabelEncoder,
     TorchNormalizer,
 )
 from pytorch_forecasting.data.timeseries._timeseries_v2 import TimeSeries
@@ -156,6 +157,16 @@ class _TslibDataset(Dataset):
         history_cont = continuous_features[history_indices]
         history_cat = categorical_features[history_indices]
 
+        # EncoderNormalizer is fitted per history window; clone keeps the write local
+        cont_scalers = self.data_module._cont_scalers
+        if any(adapter.fit_per_sequence for _, adapter in cont_scalers):
+            history_cont = history_cont.clone()
+            for pos, adapter in cont_scalers:
+                if adapter.fit_per_sequence:
+                    history_cont[:, pos] = adapter.fit_transform_sequence(
+                        history_cont[:, pos]
+                    )
+
         future_cont = continuous_features[future_indices]
         future_cat = categorical_features[future_indices]
 
@@ -199,6 +210,10 @@ class _TslibDataset(Dataset):
 
         history_target = processed_data["target"][history_indices]
         future_target = processed_data["target"][future_indices]
+
+        target_normalizer = self.data_module._target_normalizer
+        if target_normalizer is not None and target_normalizer.fit_per_sequence:
+            history_target = target_normalizer.fit_transform_sequence(history_target)
 
         x = {
             "history_cont": history_cont,
@@ -371,6 +386,11 @@ class TslibDataModule(BaseTimeSeriesDataModule):
         self._cont_scalers = []
         self._target_normalizer_fitted = False
         self._feature_scalers_fitted = False
+        # "auto" and an explicit None both coerce to None, so remember which
+        # one the user asked for: only "auto" gets resolved against the data.
+        self._auto_normalizer = (
+            isinstance(target_normalizer, str) and target_normalizer.lower() == "auto"
+        )
 
         super().__init__(
             time_series=self.time_series,
@@ -625,14 +645,14 @@ class TslibDataModule(BaseTimeSeriesDataModule):
             features=self.features,
         )
 
-    def _preprocess_data(self, idx: torch.Tensor) -> list[dict[str, Any]]:
+    def _preprocess_data(self, series_idx: int) -> dict[str, Any]:
         """
         Process the the time series data at the given index, before feeding it
         to the `_TslibDataset` class.
 
         Parameters
         ----------
-        idx : torch.Tensor
+        series_idx : int
             The index of the time series data to be processed.
 
         Returns
@@ -645,11 +665,14 @@ class TslibDataModule(BaseTimeSeriesDataModule):
         - The target data `y` and features `x` are converted to torch.float32 tensors.
         - The timepoints before the cutoff time are masked off.
         - Splits data into categorical and continuous features, which are grouped based on the indices.
+        - Configured scalers are applied here; they are a no-op until fitted.
         """  # noqa: E501
 
-        series = self.time_series[idx]
+        series = self.time_series[series_idx]
         if series is None:
-            raise ValueError(f"series at index {idx} is None. Check the dataset.")
+            raise ValueError(
+                f"series at index {series_idx} is None. Check the dataset."
+            )
         target = series["y"]
         features = series["x"]
         timestep = series["t"]
@@ -667,9 +690,6 @@ class TslibDataModule(BaseTimeSeriesDataModule):
         else:
             features = torch.tensor(features, dtype=torch.float32)
 
-        # scaling and normalization
-        target_scale = {}
-
         categorical_features = (
             features[:, self.categorical_indices]
             if self.categorical_indices
@@ -681,6 +701,10 @@ class TslibDataModule(BaseTimeSeriesDataModule):
             if self.continuous_indices
             else torch.zeros((features.shape[0], 0))
         )
+
+        # a no-op until setup("fit") has run
+        continuous_features = self._normalize_features(continuous_features, series_idx)
+        target = self._normalize_target(target, series_idx)
 
         res = {
             "features": {
@@ -695,9 +719,6 @@ class TslibDataModule(BaseTimeSeriesDataModule):
             "cutoff_time": cutoff_time,
             "timestep": timestep,
         }
-
-        if target_scale:
-            res["target_scale"] = target_scale
 
         return res
 
@@ -758,6 +779,199 @@ class TslibDataModule(BaseTimeSeriesDataModule):
                     )
 
         return windows
+
+    def _compute_data_properties(self, train_indices: torch.Tensor) -> dict:
+        """Scan training targets to determine per-target type, positivity, skewness.
+
+        Returns
+        -------
+        dict with keys:
+            - ``target_type``: dict[str, str]
+                ``"categorical"`` or ``"real"`` per target.
+            - ``target_positive``: dict[str, bool]
+                True if all values are strictly positive.
+            - ``target_skew``: dict[str, float]
+                Pearson moment skewness.
+        """
+        target_names = self.time_series_metadata["cols"]["y"]
+        col_type = self.time_series_metadata["col_type"]
+        per_target = {name: [] for name in target_names}
+
+        for idx in train_indices:
+            sample = self.time_series[idx.item()]
+            target = sample["y"]
+            for i, name in enumerate(target_names):
+                per_target[name].append(target[..., i] if target.ndim > 1 else target)
+
+        target_type, target_positive, target_skew = {}, {}, {}
+
+        for name in target_names:
+            target_type[name] = "categorical" if col_type.get(name) == "C" else "real"
+
+            valid_vals = torch.cat(per_target[name]).float()
+            valid_vals = valid_vals[~torch.isnan(valid_vals)]
+
+            if target_type[name] == "categorical" or valid_vals.numel() == 0:
+                target_positive[name] = False
+                target_skew[name] = 0.0
+                continue
+
+            target_positive[name] = bool((valid_vals > 0).all())
+            mean = valid_vals.mean()
+            std = valid_vals.std()
+            target_skew[name] = (
+                0.0 if std == 0 else float(((valid_vals - mean) ** 3).mean() / (std**3))
+            )
+
+        return {
+            "target_type": target_type,
+            "target_positive": target_positive,
+            "target_skew": target_skew,
+        }
+
+    def _get_auto_normalizer(self, data_properties: dict) -> NORMALIZER:
+        """Select a normalizer based on data properties and the current config.
+
+        Mirrors ``EncoderDecoderTimeSeriesDataModule._get_auto_normalizer``, with
+        ``context_length`` standing in for the encoder length, since ``tslib``
+        windows have a fixed context length.
+        """
+        target_names = self.time_series_metadata["cols"]["y"]
+        has_groups = bool(self.time_series._group)
+        use_encoder_normalizer = self.context_length > 20
+
+        normalizers = []
+        for target in target_names:
+            if data_properties["target_type"][target] == "categorical":
+                if self.add_target_scales:
+                    warnings.warn(
+                        "Target scales will be only added for continuous targets",
+                        UserWarning,
+                    )
+                normalizers.append(NaNLabelEncoder())
+                continue
+
+            if data_properties["target_positive"][target]:
+                transformer = (
+                    "log" if data_properties["target_skew"][target] > 2.5 else "relu"
+                )
+            else:
+                transformer = None
+
+            if use_encoder_normalizer:
+                normalizers.append(EncoderNormalizer(transformation=transformer))
+            elif has_groups:
+                from pytorch_forecasting.data.encoders import GroupNormalizer
+
+                normalizers.append(GroupNormalizer(transformation=transformer))
+            else:
+                normalizers.append(TorchNormalizer(transformation=transformer))
+
+        return MultiNormalizer(normalizers) if self.n_targets > 1 else normalizers[0]
+
+    def _resolve_target_normalizer(self, train_indices: torch.Tensor) -> None:
+        """Resolve ``target_normalizer="auto"`` against the training data."""
+        if not self._auto_normalizer or self._target_normalizer is not None:
+            return
+        data_properties = self._compute_data_properties(train_indices)
+        self._target_normalizer = ScalerAdapter(
+            self._get_auto_normalizer(data_properties)
+        )
+
+    def _fit_target_normalizer(self, train_indices):
+        """Fit the target normalizer on the training targets only."""
+        if self._target_normalizer is None or self._target_normalizer_fitted:
+            return
+
+        # a per-sequence normalizer has no global state to fit
+        if (
+            not self._target_normalizer.is_multi
+            and self._target_normalizer.fit_per_sequence
+        ):
+            return
+
+        targets = []
+        groups = []
+        for idx in train_indices:
+            series_idx = idx.item()
+            target = self.time_series[series_idx]["y"]
+            targets.append(target)
+            groups.append(self._get_group_dataframe(series_idx, len(target)))
+
+        if not targets:
+            return
+
+        X = pd.concat(groups, ignore_index=True) if groups[0] is not None else None
+        self._target_normalizer.fit(torch.cat(targets, dim=0), X)
+        self._target_normalizer_fitted = True
+
+    def _fit_scalers(self, train_indices):
+        """Fit each named continuous-feature scaler on the training data only."""
+        if not self._scalers or not self.continuous_indices:
+            return
+        names = self.time_series_metadata["cols"]["x"]
+        for orig_idx in self.continuous_indices:
+            name = names[orig_idx]
+            if name not in self._scalers:
+                continue
+            adapter = self._scalers[name]
+            if adapter.fit_per_sequence:
+                # fit on each history window in ``__getitem__`` instead
+                continue
+            column = []
+            groups = []
+            for idx in train_indices:
+                series_idx = idx.item()
+                feature = self.time_series[series_idx]["x"][:, orig_idx]
+                column.append(feature)
+                groups.append(self._get_group_dataframe(series_idx, len(feature)))
+            if not column:
+                continue
+            X = pd.concat(groups, ignore_index=True) if groups[0] is not None else None
+            adapter.fit(torch.cat(column, dim=0), X)
+        self._feature_scalers_fitted = True
+
+    def _normalize_target(self, target, series_idx):
+        """Apply the fitted target normalizer (no-op until fitted)."""
+        if self._target_normalizer is None or not self._target_normalizer_fitted:
+            return target
+        if self._target_normalizer.fit_per_sequence:
+            # handled per history window in ``_TslibDataset.__getitem__``
+            return target
+        X = self._get_group_dataframe(series_idx, target.shape[0])
+        return self._target_normalizer.transform(target, X)
+
+    def _normalize_features(self, continuous, series_idx):
+        """Apply fitted continuous-feature scalers (no-op until fitted).
+
+        Columns follow ``continuous_indices``; per-sequence scalers are skipped
+        here and applied to the history window in ``_TslibDataset.__getitem__``.
+        """
+        if not self._feature_scalers_fitted or not self.continuous_indices:
+            return continuous
+        X = self._get_group_dataframe(series_idx, continuous.shape[0])
+        out = continuous.clone()
+        for pos, adapter in self._cont_scalers:
+            if adapter.fit_per_sequence:
+                continue
+            out[:, pos] = adapter.transform(continuous[:, pos], X)
+        return out
+
+    def setup(self, stage: str | None = None) -> None:
+        """Fit the target normalizer and feature scalers, then build datasets.
+
+        See :meth:`BaseTimeSeriesDataModule.setup` for the stages. Deriving
+        scaler parameters is a training-time step, so it only runs for ``fit``.
+        """
+        if stage is None or stage == "fit":
+            self._check_has_data("`setup`")
+            self._ensure_split()
+            self._resolve_target_normalizer(self._train_indices)
+            if not self._target_normalizer_fitted:
+                self._fit_target_normalizer(self._train_indices)
+            if not self._feature_scalers_fitted:
+                self._fit_scalers(self._train_indices)
+        super().setup(stage)
 
     def _build_dataset(self, indices: torch.Tensor) -> Dataset:
         return _TslibDataset(
