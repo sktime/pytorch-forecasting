@@ -771,7 +771,6 @@ class NHiTS(BaseModelWithCovariates):
                 name += f"step {self.global_step}"
             else:
                 name += f"batch {batch_idx}"
-            self.logger.experiment.add_figure(name, fig, global_step=self.global_step)
             if isinstance(fig, tuple | list):
                 for idx, f in enumerate(fig):
                     self.logger.experiment.add_figure(
@@ -779,9 +778,9 @@ class NHiTS(BaseModelWithCovariates):
                         f,
                         global_step=self.global_step,
                     )
-                else:
-                    self.logger.experiment.add_figure(
-                        name,
-                        fig,
-                        global_step=self.global_step,
-                    )
+            else:
+                self.logger.experiment.add_figure(
+                    name,
+                    fig,
+                    global_step=self.global_step,
+                )
