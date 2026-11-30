@@ -386,8 +386,7 @@ class TslibDataModule(BaseTimeSeriesDataModule):
         self._cont_scalers = []
         self._target_normalizer_fitted = False
         self._feature_scalers_fitted = False
-        # "auto" and an explicit None both coerce to None, so remember which
-        # one the user asked for: only "auto" gets resolved against the data.
+        # "auto" and an explicit None both coerce to None; only "auto" resolves
         self._auto_normalizer = (
             isinstance(target_normalizer, str) and target_normalizer.lower() == "auto"
         )
@@ -484,12 +483,7 @@ class TslibDataModule(BaseTimeSeriesDataModule):
             )
 
     def _build_cont_scalers(self):
-        """Pre-resolve continuous feature scalers to (position, adapter) pairs.
-
-        The position is the column index inside the continuous feature block,
-        i.e. the position within ``self.continuous_indices``, which is how the
-        continuous tensor is laid out in ``_preprocess_data``.
-        """
+        """Pre-resolve continuous feature scalers to (position, adapter) pairs."""
         names = self.time_series_metadata["cols"]["x"]
         self._cont_scalers = [
             (pos, self._scalers[names[orig_idx]])
