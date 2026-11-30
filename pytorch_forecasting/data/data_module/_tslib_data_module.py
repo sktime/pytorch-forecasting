@@ -6,17 +6,25 @@ from collections.abc import Callable
 from typing import Any
 import warnings
 
+import numpy as np
+import pandas as pd
 from sklearn.preprocessing import RobustScaler, StandardScaler
 import torch
 from torch.utils.data import Dataset
 
+from pytorch_forecasting.adapters import ScalerAdapter
 from pytorch_forecasting.data._metadata import TslibDataModuleMetadata
 from pytorch_forecasting.data.data_module.base_data_module import (
     NORMALIZER,
     BaseTimeSeriesDataModule,
 )
-from pytorch_forecasting.data.encoders import EncoderNormalizer, TorchNormalizer
+from pytorch_forecasting.data.encoders import (
+    EncoderNormalizer,
+    MultiNormalizer,
+    TorchNormalizer,
+)
 from pytorch_forecasting.data.timeseries._timeseries_v2 import TimeSeries
+from pytorch_forecasting.utils._coerce import _coerce_to_dict
 from pytorch_forecasting.utils._validation import _check_positive
 
 
@@ -327,7 +335,7 @@ class TslibDataModule(BaseTimeSeriesDataModule):
         | str
         | list[NORMALIZER]
         | tuple[NORMALIZER]
-        | None = "auto",  # noqa: E501
+        | None = None,
         scalers: dict[
             str, StandardScaler | RobustScaler | TorchNormalizer | EncoderNormalizer
         ]
@@ -357,6 +365,13 @@ class TslibDataModule(BaseTimeSeriesDataModule):
             self.collate_fn = collate_fn
         self.kwargs = kwargs
 
+        self._scalers = {
+            k: ScalerAdapter(v) for k, v in _coerce_to_dict(scalers).items()
+        }
+        self._cont_scalers = []
+        self._target_normalizer_fitted = False
+        self._feature_scalers_fitted = False
+
         super().__init__(
             time_series=self.time_series,
             target_normalizer=self.target_normalizer,
@@ -366,6 +381,20 @@ class TslibDataModule(BaseTimeSeriesDataModule):
             add_relative_time_idx=self.add_relative_time_idx,
         )
         self._init_kwargs.update(self.kwargs)
+
+    def _coerce_target_normalizer(self, target_normalizer):
+        """Wrap in a ``ScalerAdapter``.
+
+        ``"auto"`` stays ``None`` until ``setup`` picks a normalizer from the
+        training data, see :meth:`_resolve_target_normalizer`.
+        """
+        if isinstance(target_normalizer, str) and target_normalizer.lower() == "auto":
+            return None
+        if target_normalizer is None:
+            return None
+        if isinstance(target_normalizer, (tuple, list)):
+            return ScalerAdapter(MultiNormalizer(list(target_normalizer)))
+        return ScalerAdapter(target_normalizer)
 
     def _validate_init_params(self):
         """Check the constructor arguments.
@@ -388,6 +417,7 @@ class TslibDataModule(BaseTimeSeriesDataModule):
         """Derive the schema-dependent state from the attached data."""
         super()._bind_time_series()
         self._validate_indices()
+        self._build_cont_scalers()
 
     @property
     def train_shuffle(self) -> bool:
@@ -432,6 +462,53 @@ class TslibDataModule(BaseTimeSeriesDataModule):
                 "the usage to continuous features only.",
                 UserWarning,
             )
+
+    def _build_cont_scalers(self):
+        """Pre-resolve continuous feature scalers to (position, adapter) pairs.
+
+        The position is the column index inside the continuous feature block,
+        i.e. the position within ``self.continuous_indices``, which is how the
+        continuous tensor is laid out in ``_preprocess_data``.
+        """
+        names = self.time_series_metadata["cols"]["x"]
+        self._cont_scalers = [
+            (pos, self._scalers[names[orig_idx]])
+            for pos, orig_idx in enumerate(self.continuous_indices)
+            if names[orig_idx] in self._scalers
+        ]
+
+    def _get_group_dataframe(
+        self, series_idx: int, n_timesteps: int
+    ) -> pd.DataFrame | None:
+        """Build a DataFrame with group columns for a given series.
+
+        ``GroupNormalizer`` needs the group ids alongside the values it scales.
+
+        Parameters
+        ----------
+        series_idx : int
+            Index of the time series in the dataset.
+        n_timesteps : int
+            Number of timesteps to repeat the group values for.
+
+        Returns
+        -------
+        pd.DataFrame or None
+            DataFrame with group columns repeated for each timestep, or None if
+            the dataset defines no group columns.
+        """
+        ts = self.time_series
+        if not ts._group:
+            return None
+
+        group_id = ts._group_ids[series_idx]
+        if not isinstance(group_id, tuple):
+            group_id = (group_id,)
+
+        group_data = {
+            col: np.repeat(val, n_timesteps) for col, val in zip(ts._group, group_id)
+        }
+        return pd.DataFrame(group_data)
 
     def _prepare_metadata(self) -> TslibDataModuleMetadata:
         """
