@@ -483,7 +483,7 @@ def test_the_transforms_are_importable_from_the_data_package():
 
 def test_all_fourteen_transforms_are_importable():
     """Every transform in the set, reachable from the short path."""
-    import pytorch_forecasting.data as pfd
+    from pytorch_forecasting import data as pfd
 
     names = [
         "Jitter",
