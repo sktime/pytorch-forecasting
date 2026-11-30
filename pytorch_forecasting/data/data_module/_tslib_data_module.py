@@ -73,14 +73,15 @@ class _TslibDataset(Dataset):
 
     @property
     def rng(self) -> torch.Generator:
-        """Generator for augmentation, seeded from the current worker's seed.
+        """Random source the augmentation transforms draw from.
 
-        Created lazily rather than in ``__init__`` because dataloader workers
-        are forked after the dataset is built: ``torch.initial_seed()`` only
-        returns the per-worker seed once we are inside the worker. Creating it
-        eagerly would give every worker the same noise, which is the bug
-        ``thuml`` has by using ``numpy.random`` directly.
+        Every dataloader worker draws from its own stream, so no two workers
+        apply the same perturbation, and a run seeded with
+        ``lightning.pytorch.seed_everything`` stays reproducible.
         """
+        # built on first use rather than in ``__init__``: workers are forked
+        # after the dataset is built, so ``torch.initial_seed()`` only returns
+        # the per-worker seed once we are inside the worker.
         if self._rng is None:
             self._rng = torch.Generator()
             self._rng.manual_seed(torch.initial_seed() % (2**63 - 1))
@@ -89,14 +90,38 @@ class _TslibDataset(Dataset):
     def _slice_window(self, idx: int) -> dict[str, Any]:
         """Slice the raw blocks for window ``idx``. No augmentation here.
 
+        Parameters
+        ----------
+        idx : int
+            Position in ``self.windows`` of the window to slice.
+
         Returns
         -------
         dict
-            ``cont``, ``cat`` and ``target`` carry the full window along time,
-            history and future concatenated, so that transforms which move
-            along the time axis cannot break the alignment between the context
-            and the target it predicts. Keys prefixed with ``_`` are internal
-            and are not handed to augmentation transforms.
+            Dict with the following keys, where ``window_length`` is
+            ``context_length + prediction_length``:
+
+            * ``cont`` : torch.Tensor of shape (window_length, n_cont_features)
+                Continuous features over the whole window.
+            * ``cat`` : torch.Tensor of shape (window_length, n_cat_features)
+                Categorical features over the whole window.
+            * ``target`` : torch.Tensor of shape (window_length, n_targets)
+                Target values over the whole window.
+            * ``ctx_len`` : int
+                Number of leading time steps belonging to the context.
+            * ``pred_len`` : int
+                Number of trailing time steps belonging to the prediction.
+
+            History and future are kept concatenated along time instead of
+            being split here, so that transforms which move along the time axis
+            cannot break the alignment between the context and the target it
+            predicts. ``_assemble`` performs the split, using ``ctx_len``.
+
+            The dict also carries five internal keys - ``_processed``,
+            ``_history_indices``, ``_future_indices``, ``_series_idx`` and
+            ``_window_idx`` - which are bookkeeping for ``_assemble``. They are
+            never handed to an augmentation transform; ``_augment`` passes on
+            only the five public keys above, plus ``window_idx``.
         """
         series_idx, start_idx, context_length, prediction_length = self.windows[idx]
 
