@@ -800,6 +800,9 @@ OBJECT_TAG_TABLE = pd.DataFrame(OBJECT_TAG_REGISTER)
 OBJECT_TAG_LIST = OBJECT_TAG_TABLE[0].unique().tolist()
 
 
+_SCALAR_TYPES = {"bool": bool, "int": int, "str": str}
+
+
 def check_tag_is_valid(tag_name, tag_value):
     """Check validity of a tag value.
 
@@ -823,38 +826,28 @@ def check_tag_is_valid(tag_name, tag_value):
     tag_row = OBJECT_TAG_TABLE[OBJECT_TAG_TABLE[0] == tag_name]
     tag_type = tag_row.iloc[0, 2]
 
-    if isinstance(tag_type, str):
-        # no tag in the register declares a bare "list"; adding one means
-        # adding its arm here as well
-        expected = {"bool": bool, "int": int, "str": str}[tag_type]
+    # a bare type name is that type with no restriction on the value; a tuple is
+    # (kind, allowed). test_tag_register_type enforces the register's shape, so
+    # kind is "bool", "int", "str" or "list" and nothing else reaches here.
+    kind, allowed = (tag_type, None) if isinstance(tag_type, str) else tag_type
+
+    if kind != "list":
+        expected = _SCALAR_TYPES[kind]
         # bool is a subclass of int, so an int tag must not accept True
-        if tag_type == "int" and isinstance(tag_value, bool):
-            raise ValueError(f"{tag_name} must be int, found bool")
-        if not isinstance(tag_value, expected):
+        if not isinstance(tag_value, expected) or (
+            kind == "int" and isinstance(tag_value, bool)
+        ):
             raise ValueError(
-                f"{tag_name} must be {tag_type}, found {type(tag_value).__name__}"
+                f"{tag_name} must be {kind}, found {type(tag_value).__name__}"
             )
-        return
-
-    kind, allowed = tag_type
-
-    if kind == "str":
-        if not isinstance(tag_value, str):
-            raise ValueError(
-                f"{tag_name} must be str, found {type(tag_value).__name__}"
-            )
-        if tag_value not in allowed:
+        if allowed is not None and tag_value not in allowed:
             raise ValueError(f"{tag_name} must be one of {allowed}, found {tag_value}")
         return
 
-    # the only remaining kind is "list"; the register is checked for shape by
-    # test_tag_register_type, so there is no unreachable arm here
+    values = [tag_value] if isinstance(tag_value, str) else tag_value
     if allowed == "str":
-        values = [tag_value] if isinstance(tag_value, str) else tag_value
         if not isinstance(values, list) or not all(isinstance(x, str) for x in values):
             raise ValueError(f"{tag_name} must be a str or a list of str")
         return
-
-    values = [tag_value] if isinstance(tag_value, str) else tag_value
     if not isinstance(values, list) or not set(values).issubset(allowed):
         raise ValueError(f"{tag_name} must be a subset of {allowed}")
