@@ -16,7 +16,7 @@ ONLY_CHANGED_MODULES = False
 class QuickTesterWithPkg(QuickTester):
     """Mixin class which adds the run_tests method to run tests on one object.
 
-    Modification for pytorch-forecasting to make it work with the pkg structure.
+    Modification for pytorch-forecasting to support the package/forecaster structure.
     """
 
     def run_tests(
@@ -122,22 +122,28 @@ class QuickTesterWithPkg(QuickTester):
         temp_generator_dict = deepcopy(self.generator_dict())
 
         if isclass(obj):
-            if hasattr(obj, "pkg"):
-                object_pkg = obj.pkg
+            if hasattr(obj, "forecaster"):
+                object_forecaster = obj.forecaster
+                object_class = obj
+            elif hasattr(obj, "pkg"):
+                object_forecaster = obj.pkg
                 object_class = obj
             else:
-                object_pkg = obj
+                object_forecaster = obj
                 object_class = obj.get_cls()
         else:
-            if hasattr(obj, "pkg"):
+            if hasattr(obj, "forecaster"):
                 object_class = type(obj)
-                object_pkg = obj.pkg
+                object_forecaster = obj.forecaster
+            elif hasattr(obj, "pkg"):
+                object_class = type(obj)
+                object_forecaster = obj.pkg
             else:
-                object_pkg = type(obj)
+                object_forecaster = type(obj)
                 object_class = obj.get_cls()
 
         def _generate_object_pkg(test_name, **kwargs):
-            return [object_pkg], [object_pkg.__name__]
+            return [object_forecaster], [object_forecaster.__name__]
 
         def _generate_object_class(test_name, **kwargs):
             return [object_class], [object_class.__name__]
@@ -149,9 +155,10 @@ class QuickTesterWithPkg(QuickTester):
             return object_class.create_test_instances_and_names()
 
         temp_generator_dict["object_pkg"] = _generate_object_pkg
+        temp_generator_dict["object_forecaster"] = _generate_object_pkg
         temp_generator_dict["object_class"] = _generate_object_class
 
-        if not isclass(obj) and hasattr(obj, "pkg"):
+        if not isclass(obj) and (hasattr(obj, "forecaster") or hasattr(obj, "pkg")):
             temp_generator_dict["object_instance"] = _generate_object_instance
         else:
             temp_generator_dict["object_instance"] = _generate_object_instance_cls
@@ -354,16 +361,23 @@ class BaseFixtureGenerator(_BaseFixtureGenerator, QuickTesterWithPkg):
 
         return object_classes_to_test, object_names
 
+    def _generate_object_forecaster(self, test_name, **kwargs):
+        """Return forecaster fixtures from the same registry as ``object_pkg``."""
+        return self._generate_object_pkg(test_name=test_name, **kwargs)
+
     def _generate_object_class(self, test_name, **kwargs):
         """Return object class fixtures.
 
         Fixtures parametrized
         ---------------------
         object_class: object inheriting from BaseObject
-            ranges over all object classes not excluded by self.excluded_tests
+            ranges over classes for the preceding ``object_pkg`` or
+            ``object_forecaster`` fixture, excluding self.excluded_tests
         """
 
-        if "object_pkg" in kwargs.keys():
+        if "object_forecaster" in kwargs.keys():
+            all_pkgs = [kwargs["object_forecaster"]]
+        elif "object_pkg" in kwargs.keys():
             all_pkgs = [kwargs["object_pkg"]]
         else:
             # call _generate_object_pkg to get all the packages
