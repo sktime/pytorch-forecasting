@@ -62,7 +62,7 @@ class MSGNetForecaster(BaseForecaster):
     _tags = {
         "info:name": "MSGNet",
         "info:compute": 2,
-        "authors": ["Shaonli17"],
+        "authors": ["saptadeep12"],
         "info:y_type": ["numeric"],
         "capability:exogenous": True,
         "capability:multivariate": True,
