@@ -413,8 +413,30 @@ def test_prediction_with_dataset(model, dataloaders_with_covariates):
 
 def test_prediction_with_write_to_disk(model, dataloaders_with_covariates, tmp_path):
     val_dataloader = dataloaders_with_covariates["val"]
-    res = model.predict(val_dataloader.dataset, fast_dev_run=True, output_dir=tmp_path)
-    assert res is None, "result should be empty when writing to disk"
+    assert len(val_dataloader) > 1
+
+    expected = model.predict(
+        val_dataloader, return_index=True, trainer_kwargs=dict(accelerator="cpu")
+    )
+    result = model.predict(
+        val_dataloader,
+        return_index=True,
+        output_dir=tmp_path,
+        trainer_kwargs=dict(accelerator="cpu"),
+    )
+    assert result is None
+
+    batches = [
+        torch.load(tmp_path / f"predictions_{i}.pt", weights_only=False)
+        for i in range(len(val_dataloader))
+    ]
+    torch.testing.assert_close(
+        torch.cat([batch.output for batch in batches]), expected.output, equal_nan=True
+    )
+    pd.testing.assert_frame_equal(
+        pd.concat([batch.index for batch in batches], ignore_index=True), expected.index
+    )
+    assert len(model.trainer.predict_loop.predictions) == 0
 
 
 def test_prediction_with_dataframe(model, data_with_covariates):
