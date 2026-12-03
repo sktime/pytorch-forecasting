@@ -782,6 +782,19 @@ class TimeSeriesDataSet(Dataset):
                             _append_if_new(_attr(realcat, "unknown"), lagged_name)
 
     @property
+    def _categorical_feature_encoders(self) -> dict[str, NaNLabelEncoder]:
+        """Use the target's fitted encoder when its labels also serve as inputs."""
+        encoders = self._categorical_encoders.copy()
+        for name, normalizer in zip(self.target_names, self.target_normalizers):
+            if (
+                isinstance(normalizer, NaNLabelEncoder)
+                and name in self.categoricals
+                and name not in self._variable_groups
+            ):
+                encoders[name] = normalizer
+        return encoders
+
+    @property
     def dropout_categoricals(self) -> list[str]:
         """
         list of categorical variables that are unknown when making a
@@ -789,7 +802,7 @@ class TimeSeriesDataSet(Dataset):
         """
         return [
             name
-            for name, encoder in self._categorical_encoders.items()
+            for name, encoder in self._categorical_feature_encoders.items()
             if encoder.add_nan
         ]
 
