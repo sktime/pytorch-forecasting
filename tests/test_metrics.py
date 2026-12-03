@@ -53,6 +53,25 @@ def test_composite_metric():
     combined_metric.to_quantiles(y_pred)
 
 
+def test_empirical_quantiles_from_float64_predictions():
+    predictions = torch.tensor([[[1, 3, 5], [6, 2, 4]]], dtype=torch.float64)
+
+    result = MAE().to_quantiles(predictions, quantiles=[0.25, 0.75])
+
+    torch.testing.assert_close(result, predictions.new_tensor([[[2, 4], [3, 5]]]))
+
+
+def test_negative_binomial_quantiles_from_float64_samples():
+    loss = NegativeBinomialDistributionLoss()
+    parameters = torch.tensor([[[4.0, 0.5], [10.0, 1.0]]], dtype=torch.float64)
+    with torch.random.fork_rng(devices=[]):
+        samples = loss.sample(parameters, n_samples=9)
+
+    result = loss.to_quantiles(parameters, quantiles=[0.5], n_samples=9)
+
+    torch.testing.assert_close(result, samples.median(dim=-1, keepdim=True).values)
+
+
 @pytest.mark.parametrize(
     "decoder_lengths,y",
     [
