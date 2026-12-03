@@ -1,0 +1,133 @@
+"""Basic test suite for Naive v2 model."""
+
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+
+from pytorch_forecasting.data import TimeSeries
+from pytorch_forecasting.data.data_module import EncoderDecoderTimeSeriesDataModule
+from pytorch_forecasting.metrics import MAE, SMAPE
+from pytorch_forecasting.models.naive import Naive
+
+
+@pytest.fixture
+def basic_encoder_decoder_data_module():
+    """Create a basic EncoderDecoderTimeSeriesDataModule for testing."""
+    np.random.seed(42)
+    series_len = 30
+    df = pd.DataFrame(
+        {
+            "time_idx": np.tile(np.arange(series_len, dtype=np.int64), 2),
+            "group_id": np.repeat(["group_0", "group_1"], series_len),
+            "value": np.random.rand(series_len * 2).astype(np.float32),
+        }
+    )
+    df["group_id"] = df["group_id"].astype("category")
+
+    ts = TimeSeries(
+        data=df,
+        time="time_idx",
+        target="value",
+        group=["group_id"],
+        num=["value"],
+        cat=[],
+    )
+
+    dm = EncoderDecoderTimeSeriesDataModule(
+        time_series=ts,
+        batch_size=2,
+        max_encoder_length=8,
+        max_prediction_length=4,
+    )
+    dm.setup("fit")
+    return dm
+
+
+@pytest.fixture
+def model(basic_encoder_decoder_data_module):
+    """Initialize a Naive v2 model using real datamodule metadata."""
+    return Naive(
+        loss=MAE(),
+        logging_metrics=[SMAPE()],
+        metadata=basic_encoder_decoder_data_module.metadata,
+    )
+
+
+def test_basic_model_initialization(model, basic_encoder_decoder_data_module):
+    """Verify metadata wiring and zero-parameter baseline invariants."""
+    metadata = basic_encoder_decoder_data_module.metadata
+
+    assert isinstance(model, Naive)
+    assert model.prediction_length == metadata["max_prediction_length"]
+    assert list(model.parameters()) == []
+    assert model.configure_optimizers() is None
+
+
+def test_last_value_repeat_exact(model):
+    """Verify forward() repeats the exact last observed target value."""
+    # Shape: (batch_size=2, encoder_length=4, n_targets=1)
+    history = torch.tensor(
+        [
+            [[1.0], [2.0], [3.0], [10.0]],
+            [[5.0], [6.0], [7.0], [20.0]],
+        ]
+    )
+
+    model.eval()
+    with torch.no_grad():
+        pred = model({"target_past": history})["prediction"]
+
+    expected = torch.tensor(
+        [
+            [[10.0]] * model.prediction_length,
+            [[20.0]] * model.prediction_length,
+        ]
+    )
+
+    assert pred.shape == (2, model.prediction_length, 1)
+    assert torch.allclose(pred, expected)
+
+
+def test_last_value_repeat_2d_target(model):
+    """Verify forward() handles 2D univariate target_past tensors (B, L)."""
+    history = torch.tensor(
+        [
+            [1.0, 2.0, 3.0, 10.0],
+            [5.0, 6.0, 7.0, 20.0],
+        ]
+    )
+
+    model.eval()
+    with torch.no_grad():
+        pred = model({"target_past": history})["prediction"]
+
+    expected = torch.tensor(
+        [
+            [[10.0]] * model.prediction_length,
+            [[20.0]] * model.prediction_length,
+        ]
+    )
+
+    assert pred.shape == (2, model.prediction_length, 1)
+    assert torch.allclose(pred, expected)
+
+
+def test_invalid_target_past_raises(model):
+    """Test that the model raises a ValueError
+    when 'target_past' is missing or empty."""
+    with pytest.raises(ValueError):
+        model({})  # Missing 'target_past'
+
+    with pytest.raises(ValueError):
+        model({"target_past": torch.empty(2, 0, 1)})  # Empty target_past
+
+
+def test_multivariate_last_value_repeat(model):
+    """Test that the model can handle multivariate data
+    and works with EncoderDecoderTimeSeriesDataModule."""
+    x = torch.randn(2, 8, 3)
+    pred = model({"target_past": x})["prediction"]
+    assert pred.shape == (2, model.prediction_length, 3)
+    expected = x[:, -1:, :].repeat(1, model.prediction_length, 1)
+    assert torch.allclose(pred, expected)
