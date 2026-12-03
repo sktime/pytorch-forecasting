@@ -24,7 +24,7 @@ class NaiveForecaster(BaseForecaster):
         Metrics to log during training, validation, and testing.
     trainer : lightning.pytorch.Trainer, optional
         See :class:`~pytorch_forecasting.models.base.BaseForecaster`.
-    datamodule : TslibDataModule, optional
+    datamodule : EncoderDecoderTimeSeriesDataModule, optional
         Configured, data-less datamodule. See
         :class:`~pytorch_forecasting.models.base.BaseForecaster`.
     ckpt_path : str or Path, optional
@@ -63,16 +63,18 @@ class NaiveForecaster(BaseForecaster):
     @classmethod
     def get_cls(cls):
         """Get model class."""
-        from pytorch_forecasting.models.baseline._naive_v2 import Naive
+        from pytorch_forecasting.models.naive._naive_v2 import Naive
 
         return Naive
 
     @classmethod
     def get_datamodule_cls(cls):
         """Get the underlying DataModule class."""
-        from pytorch_forecasting.data.data_module import TslibDataModule
+        from pytorch_forecasting.data.data_module import (
+            EncoderDecoderTimeSeriesDataModule,
+        )
 
-        return TslibDataModule
+        return EncoderDecoderTimeSeriesDataModule
 
     def get_model_params(self) -> dict[str, Any]:
         """Kwargs for ``get_cls()``, with ``None`` sentinels resolved."""
@@ -91,10 +93,9 @@ class NaiveForecaster(BaseForecaster):
         Returns
         -------
         list[dict]
-            Parameter configurations used to create testing instances of the NAIVE
+            Parameter configurations used to create testing instances of the Naive
             class.
         """
-
         import torch.nn as nn
 
         from pytorch_forecasting.metrics import SMAPE
@@ -110,8 +111,8 @@ class NaiveForecaster(BaseForecaster):
         ]
 
         default_dm_cfg = {
-            "context_length": 8,
-            "prediction_length": 2,
+            "max_encoder_length": 6,
+            "max_prediction_length": 3,
         }
 
         for param in params:
