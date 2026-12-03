@@ -123,27 +123,25 @@ class QuickTesterWithPkg(QuickTester):
 
         if isclass(obj):
             if hasattr(obj, "forecaster"):
-                object_forecaster = obj.forecaster
-                object_class = obj
+                object_pkg = obj.forecaster
             elif hasattr(obj, "pkg"):
-                object_forecaster = obj.pkg
-                object_class = obj
+                object_pkg = obj.pkg
             else:
-                object_forecaster = obj
-                object_class = obj.get_cls()
+                object_pkg = obj
+            object_class = obj
         else:
             if hasattr(obj, "forecaster"):
                 object_class = type(obj)
-                object_forecaster = obj.forecaster
+                object_pkg = obj.forecaster
             elif hasattr(obj, "pkg"):
                 object_class = type(obj)
-                object_forecaster = obj.pkg
+                object_pkg = obj.pkg
             else:
-                object_forecaster = type(obj)
+                object_pkg = type(obj)
                 object_class = obj.get_cls()
 
         def _generate_object_pkg(test_name, **kwargs):
-            return [object_forecaster], [object_forecaster.__name__]
+            return [object_pkg], [object_pkg.__name__]
 
         def _generate_object_class(test_name, **kwargs):
             return [object_class], [object_class.__name__]
