@@ -814,7 +814,7 @@ def test_no_feature_names_warning_with_encoder_normalizer_target_scales(
         x, _ = dataset[0]
         next(iter(dataset.to_dataloader(batch_size=4)))
         dataset.set_overwrite_values(1.0, variable="feature", target="decoder")
-        dataset[0]
+        _ = dataset[0]
 
     msgs = [str(warning.message) for warning in w]
     assert not [m for m in msgs if "feature names" in m], msgs
