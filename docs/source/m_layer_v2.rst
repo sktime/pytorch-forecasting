@@ -44,6 +44,7 @@ See the detailed API documentation for the V2 base classes and specific model im
    models.base._tslib_base_model_v2.TslibBaseModel
    models.temporal_fusion_transformer._tft_v2.TFT
    models.dlinear._dlinear_v2.DLinear
+   models.msgnet._msgnet_v2.MSGNet
    models.samformer._samformer_v2.Samformer
    models.tide._tide_dsipts._tide_v2.TIDE
    models.timexer._timexer_v2.TimeXer
