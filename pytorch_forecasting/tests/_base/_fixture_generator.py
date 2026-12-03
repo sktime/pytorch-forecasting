@@ -124,11 +124,13 @@ class QuickTesterWithPkg(QuickTester):
         if isclass(obj):
             if hasattr(obj, "forecaster"):
                 object_pkg = obj.forecaster
+                object_class = obj
             elif hasattr(obj, "pkg"):
                 object_pkg = obj.pkg
+                object_class = obj
             else:
                 object_pkg = obj
-            object_class = obj
+                object_class = obj.get_cls()
         else:
             if hasattr(obj, "forecaster"):
                 object_class = type(obj)
