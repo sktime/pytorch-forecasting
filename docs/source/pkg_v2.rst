@@ -91,3 +91,22 @@ See the detailed API documentation for the available V2 Package classes below:
 
 .. currentmodule:: pytorch_forecasting
 
+.. autosummary::
+   :toctree: api
+
+   models.temporal_fusion_transformer._tft_forecaster_v2.TFTForecaster
+   models.dlinear._dlinear_forecaster_v2.DLinearForecaster
+   models.samformer._samformer_forecaster_v2.SamformerForecaster
+   models.tide._tide_dsipts._tide_forecaster_v2.TIDEForecaster
+   models.timexer._timexer_forecaster_v2.TimeXerForecaster
+   models.tsmixer._tsmixer_forecaster_v2.TSMixerForecaster
+   models.xlstm._xlstm_forecaster_v2.xLSTMTimeForecaster
+   models.mlp._decodermlp_forecaster_v2.DecoderMLPForecaster
+   models.softs._softs_forecaster_v2.SOFTSForecaster
+   models.scinet._scinet_forecaster_v2.SCINetForecaster
+   models.patch_tst._patch_tst_forecaster_v2.PatchTSTForecaster
+   models.frets._frets_forecaster_v2.FreTSForecaster
+   models.film._film_forecaster_v2.FiLMForecaster
+   models.modern_tcn._modern_tcn_forecaster_v2.ModernTCNForecaster
+   models.units._units_forecaster_v2.UniTSForecaster
+   models.nhits._nhits_forecaster_v2.NHiTSForecaster
