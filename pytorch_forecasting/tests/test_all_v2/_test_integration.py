@@ -7,15 +7,15 @@ from pytorch_forecasting.models.base._base_forecaster import BaseForecaster
 
 
 def _integration(
-    pkg: BaseForecaster,
+    forecaster: BaseForecaster,
     test_data: dict[str, TimeSeries],
     datamodule_cfg: dict[str, Any],
     **kwargs,
 ):
     """Test integration of models with the `TimeSeries` and datamodules"""
-    pkg.fit(test_data["train"])
+    forecaster.fit(test_data["train"])
 
-    predictions = pkg.predict(
+    predictions = forecaster.predict(
         test_data["predict"],
         mode="raw",
     )
