@@ -457,8 +457,14 @@ class Crossformer(TslibBaseModel):
 
     def _prepare_input_data(self, x: dict[str, torch.Tensor]):
         """Prepare input data and target indices for model input."""
-        for key in ("history_cat", "future_cat"):
-            if key in x and x[key].size(-1) > 0:
+        for key in ("history_cat", "future_cat", "static_categorical_features"):
+            val = x.get(key)
+            if (
+                val is not None
+                and hasattr(val, "ndim")
+                and val.ndim > 0
+                and val.size(-1) > 0
+            ):
                 raise ValueError(
                     "Crossformer supports continuous covariates only; "
                     "categorical covariates are not supported."
