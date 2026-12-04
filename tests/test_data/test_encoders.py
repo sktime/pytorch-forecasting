@@ -245,3 +245,13 @@ def test_GroupNormalizer_scale_by_group_negative_centers(means):
         )
     )
     np.testing.assert_allclose(restored.numpy().ravel(), data.y.to_numpy(), rtol=1e-5)
+
+
+def test_GroupNormalizer_scale_by_group_float32_parameters_do_not_overflow():
+    """Group scales are multiplied before the root, so float32 rows must be
+    accumulated in float64 (as ``get_norm`` does) to avoid an infinite scale."""
+    params = np.tile(np.array([[1.0e8, 1.0e8]], dtype=np.float32), (5, 1))
+    combined = GroupNormalizer._combine_group_parameters(params)
+    assert combined.dtype == np.float64
+    assert np.isfinite(combined).all()
+    np.testing.assert_allclose(combined, [1.0e8, 1.0e8], rtol=1e-6)

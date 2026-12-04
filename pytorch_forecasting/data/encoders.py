@@ -1266,6 +1266,9 @@ class GroupNormalizer(TorchNormalizer):
             Centers are locations and can be zero or negative, so a geometric
             mean would flip their sign or give NaN.
         """
+        # accumulate in float64 like the previous ``np.array([1.0, 1.0])`` product,
+        # so float32 group parameters cannot overflow the scale product
+        params = np.asarray(params, dtype=np.float64)
         center = params[..., 0].mean(axis=0)
         scale = np.power(np.prod(params[..., 1], axis=0), 1.0 / params.shape[0])
         return np.stack([center, scale], axis=-1)
