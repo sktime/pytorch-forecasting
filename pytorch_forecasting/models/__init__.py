@@ -65,4 +65,6 @@ __all__ = [
     "ModernTCN",
     "FreTS",
     "FreTSForecaster",
+    "Crossformer",
+    "CrossformerForecaster",
 ]
