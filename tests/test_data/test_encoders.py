@@ -203,3 +203,45 @@ def test_TorchNormalizer_dtype_consistency():
         TorchNormalizer(method="identity").fit(y).get_parameters().dtype
         == torch.float32
     )
+
+
+@pytest.mark.parametrize("means", [(-5.0, -3.0), (3.0, -4.0), (5.0, 2.0)])
+def test_GroupNormalizer_scale_by_group_negative_centers(means):
+    """Group centers must be combined so that the sign is kept and no NaN appears.
+
+    The per-group centers of ``scale_by_group=True`` used to be combined by a
+    geometric mean, which flips the sign of negative centers and yields NaN when
+    the centers have mixed signs.
+    """
+    rng = np.random.default_rng(0)
+    rows = []
+    for store, mu in zip(["A", "B"], means):
+        for item in ["x", "y"]:
+            for value in rng.normal(mu, 1.0, size=50):
+                rows.append(dict(store=store, item=item, y=value))
+    data = pd.DataFrame(rows)
+
+    normalizer = GroupNormalizer(groups=["store", "item"], scale_by_group=True)
+    normalizer.fit(data.y, data)
+    transformed, norm = normalizer.transform(data.y, data, return_norm=True)
+
+    assert np.isfinite(norm).all()
+    assert np.isfinite(transformed).all()
+    # centers are combined additively: mean of the store and item centers
+    for (store, item), part in data.groupby(["store", "item"]):
+        center_store = data.loc[data.store == store, "y"].mean()
+        center_item = data.loc[data.item == item, "y"].mean()
+        expected = (center_store + center_item) / 2
+        params = normalizer.get_parameters([store, item])
+        assert params[0] == pytest.approx(expected)
+        assert norm[part.index[0], 0] == pytest.approx(expected)
+    # the normalized target is centered around zero
+    assert abs(np.mean(transformed)) < 0.5
+    # round trip back to the original scale
+    restored = normalizer(
+        dict(
+            prediction=torch.tensor(transformed).view(-1, 1),
+            target_scale=torch.tensor(norm),
+        )
+    )
+    np.testing.assert_allclose(restored.numpy().ravel(), data.y.to_numpy(), rtol=1e-5)

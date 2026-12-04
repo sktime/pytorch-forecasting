@@ -982,8 +982,10 @@ class GroupNormalizer(TorchNormalizer):
         center: bool, optional, default=True
             If to center the output to zero. Defaults to True.
         scale_by_group: bool, optional
-            If to scale the output by group, i.e. norm is calculated as
-            ``(group1_norm * group2_norm * ...) ^ (1 / n_groups)``. Defaults to False.
+            If to scale the output by group, i.e. the scale is calculated as
+            ``(group1_scale * group2_scale * ...) ^ (1 / n_groups)`` and the center
+            as ``(group1_center + group2_center + ...) / n_groups``.
+            Defaults to False.
         transformation: Union[str, Tuple[Callable, Callable]] optional, default=None):
             Transform values before applying normalizer. Available options are
 
@@ -1246,6 +1248,28 @@ class GroupNormalizer(TorchNormalizer):
             target_scale = self.get_norm(X)
         return super().transform(y, return_norm=return_norm, target_scale=target_scale)
 
+    @staticmethod
+    def _combine_group_parameters(params: np.ndarray) -> np.ndarray:
+        """Combine per-group ``(center, scale)`` for ``scale_by_group=True``.
+
+        Parameters
+        ----------
+        params: np.ndarray
+            array of shape ``(n_groups, ..., 2)`` with the center and scale of each
+            group column in the last dimension.
+
+        Returns
+        -------
+        np.ndarray
+            array of shape ``(..., 2)``. The center is the arithmetic mean of the
+            group centers, the scale is the geometric mean of the group scales.
+            Centers are locations and can be zero or negative, so a geometric
+            mean would flip their sign or give NaN.
+        """
+        center = params[..., 0].mean(axis=0)
+        scale = np.power(np.prod(params[..., 1], axis=0), 1.0 / params.shape[0])
+        return np.stack([center, scale], axis=-1)
+
     def get_parameters(
         self, groups: torch.Tensor | list | tuple, group_names: list[str] = None
     ) -> np.ndarray:
@@ -1281,16 +1305,17 @@ class GroupNormalizer(TorchNormalizer):
         if len(self._groups) == 0:
             params = np.array([self.norm_["center"], self.norm_["scale"]])
         elif self.scale_by_group:
-            norm = np.array([1.0, 1.0])
+            group_params = []
             for group, group_name in zip(groups, group_names):
                 try:
-                    norm = norm * self.norm_[group_name].loc[group].to_numpy()
+                    group_params.append(self.norm_[group_name].loc[group].to_numpy())
                 except KeyError:
-                    norm = norm * np.asarray(
-                        [self.missing_[group_name][name] for name in self.names]
+                    group_params.append(
+                        np.asarray(
+                            [self.missing_[group_name][name] for name in self.names]
+                        )
                     )
-            norm = np.power(norm, 1.0 / len(self._groups))
-            params = norm
+            params = self._combine_group_parameters(np.stack(group_params, axis=0))
         else:
             try:
                 indexer = groups
@@ -1325,20 +1350,23 @@ class GroupNormalizer(TorchNormalizer):
                 1, -1
             )
         elif self.scale_by_group:
-            norm = [
-                np.prod(
-                    [
-                        X[group_name]
-                        .map(self.norm_[group_name][name])
-                        .fillna(self.missing_[group_name][name])
-                        .to_numpy()
-                        for group_name in self._groups
-                    ],
-                    axis=0,
-                )
-                for name in self.names
-            ]
-            norm = np.power(np.stack(norm, axis=1), 1.0 / len(self._groups))
+            norm = np.stack(
+                [
+                    np.stack(
+                        [
+                            X[group_name]
+                            .map(self.norm_[group_name][name])
+                            .fillna(self.missing_[group_name][name])
+                            .to_numpy(dtype=np.float64)
+                            for name in self.names
+                        ],
+                        axis=-1,
+                    )
+                    for group_name in self._groups
+                ],
+                axis=0,
+            )
+            norm = self._combine_group_parameters(norm)
         else:
             norm = (
                 X[self._groups]
