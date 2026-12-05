@@ -272,6 +272,46 @@ def test_future_data_with_weights(sample_data, future_data):
     assert len(result["weights"]) == len(result["t"])
 
 
+@pytest.mark.parametrize("future_has_weights", [False, True])
+def test_past_weights_copied_once(
+    sample_data, future_data, monkeypatch, future_has_weights
+):
+    """Copy the past weight column once when merging with future data."""
+    data = sample_data[sample_data["group_id"] == 1]
+    future = future_data[future_data["group_id"] == 1]
+    if not future_has_weights:
+        future = future.drop(columns=["weight"])
+    ts = TimeSeries(
+        data,
+        data_future=future,
+        time="timestamp",
+        target="target_value",
+        weight="weight",
+    )
+
+    to_numpy = pd.Series.to_numpy
+    past_copies = []
+
+    def record_to_numpy(series, *args, **kwargs):
+        if series.name == "weight" and len(series) == len(data) and kwargs.get("copy"):
+            past_copies.append(len(series))
+        return to_numpy(series, *args, **kwargs)
+
+    monkeypatch.setattr(pd.Series, "to_numpy", record_to_numpy)
+    result = ts[0]
+
+    assert past_copies == [len(data)]
+    assert result["weights"][: len(data)].tolist() == pytest.approx(
+        data["weight"].tolist()
+    )
+    if future_has_weights:
+        assert result["weights"][len(data) :].tolist() == pytest.approx(
+            future["weight"].tolist()
+        )
+    else:
+        assert torch.isnan(result["weights"][len(data) :]).all()
+
+
 def test_future_data_without_weight_column():
     """Test weights when future data has no weight column.
 
