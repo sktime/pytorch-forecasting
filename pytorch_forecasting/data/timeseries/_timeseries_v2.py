@@ -392,7 +392,7 @@ class TimeSeries(Dataset):
             )
 
         if weight:
-            if self.data_future is not None and self.weight in self.data_future.columns:
+            if data_future is not None:
                 weights_merged = np.full(num_timepoints, np.nan)
                 for i, t in enumerate(data_vals):
                     idx = current_time_indices[t]
