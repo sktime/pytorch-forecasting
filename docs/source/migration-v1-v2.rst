@@ -105,17 +105,24 @@ includes every column other than the time, group, weight, and target columns
 as a feature, even if it is absent from ``num`` and ``cat``. Encode string
 categorical features as integers before passing them to ``TimeSeries``.
 The ``EncoderDecoderTimeSeriesDataModule`` does not automatically encode
-those columns. Fit the encoder on the training data and reuse it for
-validation and prediction. This example assumes that ``series_type`` has no
-missing values and that new data only contains categories seen during training.
+those columns. Split by series before fitting the encoder so that held-out
+categories do not enter its vocabulary. This example assumes at least four
+series with at least 36 observations each, no missing ``series_type`` values,
+and that validation and prediction contain only categories seen in training.
 
 .. code-block:: python
 
+   from sklearn.model_selection import train_test_split
    from sklearn.preprocessing import LabelEncoder
 
    from pytorch_forecasting.data.timeseries import TimeSeries
 
-   series_type_encoder = LabelEncoder().fit(data["series_type"])
+   train_ids, validation_ids = train_test_split(
+       data["series_id"].unique(), test_size=0.25, random_state=0
+   )
+   train_data = data.loc[data["series_id"].isin(train_ids)]
+   validation_data = data.loc[data["series_id"].isin(validation_ids)]
+   series_type_encoder = LabelEncoder().fit(train_data["series_type"])
 
 
    def to_v2_timeseries(frame):
@@ -138,7 +145,8 @@ missing values and that new data only contains categories seen during training.
        )
 
 
-   v2_dataset = to_v2_timeseries(data)
+   v2_train = to_v2_timeseries(train_data)
+   v2_validation = to_v2_timeseries(validation_data)
 
 The equivalent v1 declaration would normally put these roles and the sequence
 configuration in one ``TimeSeriesDataSet`` call:
@@ -148,7 +156,7 @@ configuration in one ``TimeSeriesDataSet`` call:
    from pytorch_forecasting import TimeSeriesDataSet
 
    v1_dataset = TimeSeriesDataSet(
-       data,
+       train_data,
        time_idx="time_idx",
        target="y",
        group_ids=["series_id"],
@@ -200,8 +208,12 @@ and batching remain D2 responsibilities.
 3. Move preprocessing and loaders to D2
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Create a DataModule using the D1 dataset. This is where sequence lengths,
-target normalizers, feature scalers, splits, and batch loading are configured:
+Create a DataModule using the D1 training dataset. Since the split was made
+before encoding, set ``train_val_test_split=(1.0, 0.0, 0.0)`` to use all the
+training series and keep validation separate. This DataModule honors the
+configured proportions when it receives at least three series. It also
+configures sequence lengths, target normalizers, feature scalers, and batch
+loading:
 
 .. code-block:: python
 
@@ -210,19 +222,23 @@ target normalizers, feature scalers, splits, and batch loading are configured:
    )
 
    datamodule = EncoderDecoderTimeSeriesDataModule(
-       time_series=v2_dataset,
+       time_series=v2_train,
+       train_val_test_split=(1.0, 0.0, 0.0),
        max_encoder_length=30,
        max_prediction_length=6,
        batch_size=64,
    )
 
-The DataModule randomly splits whole series, with default proportions of
+When D2 manages the split, it randomly splits whole series, with defaults of
 ``(0.7, 0.15, 0.15)`` for training, validation, and testing. Use
 ``torch.manual_seed(...)`` before fitting or calling setup for reproducible
 splits. With one series, the DataModule reuses it for all three splits;
 reserve a separate time period to evaluate on unseen data. With two series,
 validation and test use the same held-out series. With three to six series,
-the default validation split is empty because its size is rounded down.
+the default validation split is empty because its size is rounded down. An
+empty validation loader means there is no ``val_loss`` for the default
+Forecaster checkpoint callback to monitor, so fitting with checkpointing
+enabled can fail.
 
 Unlike v1, the DataModule is also the source of the metadata needed to
 initialize a v2 model. The exact DataModule must match the input structure
@@ -235,8 +251,12 @@ expected by the model; see the compatibility information in
 The P layer provides model-specific Forecasters with ``fit()`` and
 ``predict()`` methods. Configure a data-less D2 DataModule and Lightning
 Trainer on the Forecaster; pass D1 datasets to ``fit()`` and ``predict()``.
-For this backtest, ``prediction_data`` is a separate DataFrame with the same
-columns and enough observations for both the encoder and forecast windows.
+This example runs validation separately after fitting. With no validation
+during training, use ``save_ckpt=False`` and a Trainer with checkpointing
+disabled. The fit saves neither a checkpoint nor the Forecaster configuration
+artifacts. For the additional prediction call, ``prediction_data`` is a
+separate DataFrame with the same columns and enough observations for both the
+encoder and forecast windows.
 
 .. code-block:: python
 
@@ -251,11 +271,12 @@ columns and enough observations for both the encoder and forecast windows.
 
    forecaster = TFTForecaster(
        datamodule=EncoderDecoderTimeSeriesDataModule(
+           train_val_test_split=(1.0, 0.0, 0.0),
            max_encoder_length=30,
            max_prediction_length=6,
            batch_size=64,
        ),
-       trainer=Trainer(max_epochs=10, accelerator="auto"),
+       trainer=Trainer(max_epochs=10, accelerator="auto", enable_checkpointing=False),
        loss=MAE(),
        logging_metrics=[MAE(), SMAPE()],
        hidden_size=32,
@@ -263,7 +284,8 @@ columns and enough observations for both the encoder and forecast windows.
        dropout=0.1,
    )
 
-   forecaster.fit(v2_dataset)
+   forecaster.fit(v2_train, save_ckpt=False)
+   validation_predictions = forecaster.predict(v2_validation)
    predictions = forecaster.predict(to_v2_timeseries(prediction_data))
 
 The Forecaster creates a data-attached D2 DataModule when fitting and retains
@@ -289,7 +311,9 @@ the v2 model:
        metadata=datamodule.metadata,
    )
 
-   Trainer(max_epochs=10, accelerator="auto").fit(model, datamodule=datamodule)
+   Trainer(max_epochs=10, accelerator="auto", enable_checkpointing=False).fit(
+       model, datamodule=datamodule
+   )
 
 5. Validate before switching
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -329,8 +353,11 @@ Common replacements
    * - ``dataset.to_dataloader(...)``
      - Lightning calls setup in ``Trainer.fit()`` and ``Trainer.predict()``.
        When accessing loaders directly, call ``datamodule.setup("fit")``
-       before ``train_dataloader()`` or ``val_dataloader()``, or call
-       ``datamodule.setup("predict")`` before ``predict_dataloader()``.
+       before ``train_dataloader()`` or ``val_dataloader()``. For prediction,
+       use ``predict_module = datamodule.with_data(prediction_series)`` on the
+       fitted DataModule to carry over its training transforms. Call
+       ``predict_module.setup("predict")`` before
+       ``predict_module.predict_dataloader()``.
    * - ``Model.from_dataset(dataset, ...)``
      - Instantiate the v2 model with ``metadata=datamodule.metadata``
    * - ``Trainer.fit(model, train_dataloaders=..., ...)``
