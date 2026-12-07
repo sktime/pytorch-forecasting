@@ -284,6 +284,38 @@ def test_forward_with_target_scale(sample_dataset):
     assert torch.allclose(prediction, captured["prediction"] + 1)
 
 
+def test_forward_with_longer_history(sample_dataset):
+    """Test forward pass when the history exceeds context_length."""
+    dm = sample_dataset["data_module"]
+    batch = next(iter(dm.train_dataloader()))[0]
+
+    metadata = dm.metadata
+    context_length = metadata["context_length"]
+
+    long_batch = {}
+    for key, value in batch.items():
+        if (
+            isinstance(value, torch.Tensor)
+            and value.ndim == 3
+            and key.startswith("history")
+            and value.shape[1] == context_length
+        ):
+            long_batch[key] = torch.cat([value, value], dim=1)
+        else:
+            long_batch[key] = value
+
+    assert long_batch["history_target"].shape[1] > context_length
+
+    model = TimeFilter(loss=MAE(), metadata=metadata)
+
+    with torch.no_grad():
+        output = model(long_batch)
+
+    assert "prediction" in output
+    assert output["prediction"].shape[0] == dm.batch_size
+    assert output["prediction"].shape[1] == metadata["prediction_length"]
+
+
 def test_logging_metrics_is_module_list(model_with_logging_metrics):
     """logging_metrics must be registered as nn.ModuleList so .to() propagates."""
     import torch.nn as nn

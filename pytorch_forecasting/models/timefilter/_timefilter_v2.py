@@ -13,7 +13,6 @@ from typing import Any
 import warnings
 
 import torch
-from torch.distributions.normal import Normal
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.optim import Optimizer
@@ -398,6 +397,7 @@ class TimeFilterGraphFilter(nn.Module):
         super().__init__()
         self.dim = dim
         self.n_heads = n_heads
+        # Kept for fidelity with upstream TSLib; not applied, same as upstream.
         self.scale = dim ** (-0.5) if scale is None else scale
         self.dropout = nn.Dropout(dropout)
         self.graph_learner = TimeFilterGraphLearner(
@@ -831,6 +831,11 @@ class TimeFilter(TslibBaseModel):
 
         # RevIN-style normalization
         x_norm = self.revin(x, "norm")
+
+        # Slice trailing context_length steps when a longer history is
+        # provided, following FiLM.
+        if x_norm.size(1) > self.context_length:
+            x_norm = x_norm[:, -self.context_length :, :]
 
         # [B, C, T] with per-variable zero padding to a patch multiple
         x_vars = x_norm.permute(0, 2, 1)
