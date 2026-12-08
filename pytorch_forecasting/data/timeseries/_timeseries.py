@@ -2202,6 +2202,9 @@ class TimeSeriesDataSet(Dataset):
             encoder_length >= self.min_encoder_length
         ), "Encoder length should be at least minimum encoder length"
 
+        # first time index of the sequence, i.e. of the encoder
+        time_start = time[0]
+
         if self.randomize_length is not None:  # randomization improves generalization
             # modify encode and decode lengths
             modifiable_encoder_length = encoder_length - self.min_encoder_length
@@ -2214,36 +2217,20 @@ class TimeSeriesDataSet(Dataset):
                 (modifiable_encoder_length * encoder_length_probability).round()
             )
 
-            # extend decode length if possible
-            new_decoder_length = min(
-                decoder_length + (encoder_length - new_encoder_length),
-                self.max_prediction_length,
-            )
-
-            # select subset of sequence of new sequence
-            if new_encoder_length + new_decoder_length < len(target[0]):
-                data_cat = data_cat[
-                    encoder_length - new_encoder_length : encoder_length
-                    + new_decoder_length
-                ]
-                data_cont = data_cont[
-                    encoder_length - new_encoder_length : encoder_length
-                    + new_decoder_length
-                ]
-                target = [
-                    t[
-                        encoder_length - new_encoder_length : encoder_length
-                        + new_decoder_length
-                    ]
-                    for t in target
-                ]
+            # select subset of sequence of new sequence: drop the first
+            # encoder steps and keep the decoder as it is. The decoder cannot
+            # be extended as the sequence holds no data after its end and
+            # moving its start would bypass ``min_prediction_idx``.
+            if new_encoder_length < encoder_length:
+                start = encoder_length - new_encoder_length
+                data_cat = data_cat[start:]
+                data_cont = data_cont[start:]
+                target = [t[start:] for t in target]
                 if weight is not None:
-                    weight = weight[
-                        encoder_length - new_encoder_length : encoder_length
-                        + new_decoder_length
-                    ]
+                    weight = weight[start:]
+                # first time index of the new encoder
+                time_start = time_start + start
                 encoder_length = new_encoder_length
-                decoder_length = new_decoder_length
 
             # switch some variables to nan if encode length is 0
             if encoder_length == 0 and len(self.dropout_categoricals) > 0:
@@ -2360,7 +2347,7 @@ class TimeSeriesDataSet(Dataset):
                 encoder_length=encoder_length,
                 decoder_length=decoder_length,
                 encoder_target=encoder_target,
-                encoder_time_idx_start=time[0],
+                encoder_time_idx_start=time_start,
                 groups=groups,
                 target_scale=target_scale,
             ),
