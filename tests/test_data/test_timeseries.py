@@ -860,7 +860,10 @@ def test_torch_normalizer_as_scaler_gets_writeable_array():
             "feature": np.arange(20, dtype=float) ** 2,
         }
     )
-    if int(pd.__version__.split(".")[0]) < 3:
+    pandas_version = tuple(int(part) for part in pd.__version__.split(".")[:2])
+    if pandas_version < (1, 5):
+        pytest.skip("pandas copy-on-write was added in pandas 1.5")
+    if pandas_version < (3, 0):
         copy_on_write = pd.option_context("mode.copy_on_write", True)
     else:  # copy-on-write is always enabled
         copy_on_write = contextlib.nullcontext()
