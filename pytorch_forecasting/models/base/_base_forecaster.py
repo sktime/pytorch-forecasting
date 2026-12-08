@@ -1,6 +1,7 @@
 import inspect
 from pathlib import Path
 import pickle
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from lightning import Trainer
@@ -8,7 +9,6 @@ from lightning.pytorch.callbacks import ModelCheckpoint, ModelSummary
 from lightning.pytorch.core.datamodule import LightningDataModule
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
 import yaml
 
 from pytorch_forecasting.data import TimeSeries
@@ -48,6 +48,7 @@ class BaseForecaster(_BasePtObject_v2):
         ``datamodule_cfg.pkl`` saved next to ``ckpt_path`` if loading.
     ckpt_path : Union[str, Path], optional
         Path to the checkpoint from which to load the model. Defaults to None.
+        Keep the checkpoint's filename and saved artifacts together when moving it.
     """
 
     def __init__(
@@ -64,6 +65,12 @@ class BaseForecaster(_BasePtObject_v2):
         self._loaded_datamodule_cfg = self._load_config(
             None, ckpt_path=self.ckpt_path, auto_file_name="datamodule_cfg.pkl"
         )
+        state_artifact = self._load_config(
+            None, ckpt_path=self.ckpt_path, auto_file_name="datamodule_state.pkl"
+        )
+        self._loaded_datamodule_state = {}
+        if state_artifact and state_artifact["checkpoint_name"] == Path(ckpt_path).name:
+            self._loaded_datamodule_state = state_artifact["state"]
         self.metadata = self._load_config(
             None, ckpt_path=self.ckpt_path, auto_file_name="metadata.pkl"
         )
@@ -197,14 +204,16 @@ class BaseForecaster(_BasePtObject_v2):
             return Trainer()
         return _clone_trainer(self.trainer)
 
-    def _load_dataloader(self, data: TimeSeries) -> DataLoader:
-        """Build the prediction dataloader, with the transforms fitted in ``fit``."""
+    def _prediction_datamodule(self, data: TimeSeries) -> LightningDataModule:
+        """Attach prediction data and reuse preprocessing fitted on training data."""
         if self._is_fitted:
             dm = self.datamodule_.with_data(data)
         else:
             dm = self._build_datamodule(data)
+            if self._loaded_datamodule_state and hasattr(dm, "load_state"):
+                dm.load_state(self._loaded_datamodule_state)
         dm.setup(stage="predict")
-        return dm.predict_dataloader()
+        return dm
 
     @staticmethod
     def _to_timeseries(
@@ -253,7 +262,7 @@ class BaseForecaster(_BasePtObject_v2):
             * one ``<target>_actual`` column per target if ``info`` holds
               ``"y"``. These are not part of the schema, only of the frame.
 
-            Values are in the space of the fitted target normalizer.
+            Forecast values are in the scale supplied by the caller.
         """
         if isinstance(y, (list, tuple)):
             y = torch.stack(list(y), dim=2)
@@ -284,8 +293,9 @@ class BaseForecaster(_BasePtObject_v2):
                 ts.data[f"{col}_actual"] = y_true[:, i]
         return ts
 
-    def _save_artifact(self, output_dir: Path):
-        """Save all configuration artifacts."""
+    def _save_artifact(self, checkpoint: Path):
+        """Save configuration and fitted preprocessing artifacts."""
+        output_dir = checkpoint.parent
         output_dir.mkdir(parents=True, exist_ok=True)
 
         with open(output_dir / "datamodule_cfg.pkl", "wb") as f:
@@ -297,6 +307,16 @@ class BaseForecaster(_BasePtObject_v2):
         if self.datamodule_ is not None and hasattr(self.datamodule_, "metadata"):
             with open(output_dir / "metadata.pkl", "wb") as f:
                 pickle.dump(self.datamodule_.metadata, f)
+
+        if hasattr(self.datamodule_, "get_state"):
+            state = self.datamodule_.get_state()
+            if state:
+                artifact = {"checkpoint_name": checkpoint.name, "state": state}
+                with TemporaryDirectory(dir=output_dir) as temp_dir:
+                    temp_path = Path(temp_dir) / "datamodule_state.pkl"
+                    with temp_path.open("wb") as f:
+                        pickle.dump(artifact, f)
+                    temp_path.replace(output_dir / temp_path.name)
 
     def fit(
         self,
@@ -320,9 +340,11 @@ class BaseForecaster(_BasePtObject_v2):
             ``__init__``. A trainer whose fit loop has already finished will
             not train again.
         save_ckpt : bool, default=True
-            If True, save the best model checkpoint and the `datamodule_cfg`.
+            If True, save the best model checkpoint, configuration files,
+            and any fitted DataModule state.
         ckpt_dir : Union[str, Path], default="checkpoints"
-            Directory to save artifacts.
+            Directory to save artifacts. Use a separate directory for each run
+            to keep its checkpoint and preprocessing files together.
         ckpt_kwargs : dict, optional
             Keyword arguments passed to ``ModelCheckpoint``.
         **trainer_fit_kwargs :
@@ -359,10 +381,11 @@ class BaseForecaster(_BasePtObject_v2):
 
         self.trainer_.fit(self.model, datamodule=self.datamodule_, **trainer_fit_kwargs)
         self._is_fitted = True
-        if save_ckpt and checkpoint_cb:
+        if checkpoint_cb is not None and checkpoint_cb.best_model_path:
             best_model_path = Path(checkpoint_cb.best_model_path)
-            self._save_artifact(best_model_path.parent)
-            print(f"Artifacts saved in: {best_model_path.parent}")
+            if self.trainer_.is_global_zero:
+                self._save_artifact(best_model_path)
+                print(f"Artifacts saved in: {best_model_path.parent}")
             return best_model_path
         return None
 
@@ -406,15 +429,23 @@ class BaseForecaster(_BasePtObject_v2):
             which becomes one ``<target>_actual`` column per target in the
             frame. For ``mode="raw"``, the model's dict.
 
-            Values are in the space of the fitted target normalizer; no inverse
-            transform is applied yet.
+            When fitted target scaling is available, point and quantile forecasts
+            are returned in the original target units. Legacy checkpoints without
+            fitted preprocessing state retain their previous prediction behavior.
+            Raw outputs and extra information such as ``<target>_actual``
+            remain in model space.
         """
         if self.model is None:
             raise RuntimeError(
                 "Model is not initialized. Call `fit` or pass `ckpt_path`."
             )
 
-        dataloader = self._load_dataloader(data)
+        dm = self._prediction_datamodule(data)
+        dataloader = dm.predict_dataloader()
+        if mode in ("prediction", "quantiles") and hasattr(
+            dm, "inverse_transform_predictions"
+        ):
+            kwargs["prediction_transform"] = dm.inverse_transform_predictions
         predictions = self.model.predict(
             dataloader,
             mode=mode,

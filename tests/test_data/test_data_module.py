@@ -10,6 +10,7 @@ from sklearn.preprocessing import (
 import torch
 
 from pytorch_forecasting import GroupNormalizer, MultiNormalizer, NaNLabelEncoder
+from pytorch_forecasting.adapters import ScalerAdapter
 from pytorch_forecasting.data.data_module import EncoderDecoderTimeSeriesDataModule
 from pytorch_forecasting.data.encoders import EncoderNormalizer, TorchNormalizer
 from pytorch_forecasting.data.timeseries import TimeSeries
@@ -784,3 +785,50 @@ def test_data_less_module_becomes_usable_with_data():
     assert x["encoder_cont"].shape[0] == 4
     assert x["encoder_cont"].shape[1] == 10
     assert x["decoder_cont"].shape[1] == 5
+
+
+@pytest.mark.parametrize(
+    "normalizer", [TorchNormalizer, EncoderNormalizer, StandardScaler]
+)
+def test_scaler_adapter_inverse_transform_preserves_forecast_shape(normalizer):
+    values = torch.arange(12, dtype=torch.float32) + 10
+    adapter = ScalerAdapter(normalizer())
+    scaled = adapter.fit_transform(values).reshape(2, 2, 3)
+    restored = adapter.inverse_transform(scaled)
+    torch.testing.assert_close(restored, values.reshape_as(scaled))
+
+
+def test_inverse_transform_grouped_multi_target_quantiles():
+    frame = pd.DataFrame(
+        {
+            "group": np.repeat(["a", "b", "c"], 8),
+            "time": np.tile(np.arange(8), 3),
+            "first": np.arange(24, dtype=float),
+            "second": np.arange(24, dtype=float) * 5 + 40,
+        }
+    )
+    data = TimeSeries(frame, time="time", target=["first", "second"], group=["group"])
+    dm = EncoderDecoderTimeSeriesDataModule(
+        time_series=data,
+        max_encoder_length=4,
+        max_prediction_length=2,
+        train_val_test_split=(2 / 3, 1 / 3, 0),
+        target_normalizer=MultiNormalizer(
+            [GroupNormalizer(groups=["group"]), TorchNormalizer()]
+        ),
+    )
+    dm.setup("fit")
+    dm.setup("predict")
+    dataset = dm.predict_dataset
+    # Reorder the windows and include a group that was not seen during fitting.
+    order = [6, 0, 3, 7]
+    x, y = dm.collate_fn([dataset[i] for i in order])
+    normalized = torch.stack(y, dim=2).unsqueeze(-1).expand(-1, -1, -1, 3)
+    restored = dm.inverse_transform_predictions(normalized, x)
+    expected = torch.stack(
+        [
+            data[group]["y"][start + encoder : start + encoder + horizon]
+            for group, start, encoder, horizon in (dataset.windows[i] for i in order)
+        ]
+    ).float()
+    torch.testing.assert_close(restored, expected.unsqueeze(-1).expand_as(restored))

@@ -42,6 +42,12 @@ class ScalerStrategy(_BaseObject):
         result = _to_tensor(scaler.transform(prepared))
         return result.unsqueeze(-1) if _was_2d_singleton(data) else result
 
+    def inverse_transform(
+        self, scaler, data: torch.Tensor, X: pd.DataFrame | None = None
+    ) -> torch.Tensor:
+        """Reverse scaling for one target, retaining the prediction shape."""
+        return _to_tensor(scaler.inverse_transform(data.reshape(-1))).reshape_as(data)
+
 
 class EncoderNormalizerStrategy(ScalerStrategy):
     """EncoderNormalizer must be re-fit per encoder window."""
@@ -75,6 +81,12 @@ class SklearnStrategy(ScalerStrategy):
         result = scaler.transform(prepared).reshape(original_shape)
         return torch.tensor(result, dtype=torch.float32)
 
+    def inverse_transform(
+        self, scaler, data: torch.Tensor, X: pd.DataFrame | None = None
+    ) -> torch.Tensor:
+        result = scaler.inverse_transform(self.prepare_input(data))
+        return _to_tensor(result).reshape_as(data)
+
 
 class LabelEncoderStrategy(ScalerStrategy):
     _tags = {
@@ -93,6 +105,12 @@ class LabelEncoderStrategy(ScalerStrategy):
     ) -> torch.Tensor:
         result = _to_tensor(scaler.transform(prepared))
         return result.unsqueeze(-1) if _was_2d_singleton(data) else result
+
+    def inverse_transform(
+        self, scaler, data: torch.Tensor, X: pd.DataFrame | None = None
+    ) -> torch.Tensor:
+        # Categorical predictions use encoded labels in the tensor interface.
+        return data
 
 
 class GroupNormalizerStrategy(ScalerStrategy):
@@ -120,3 +138,12 @@ class GroupNormalizerStrategy(ScalerStrategy):
         input_was_2d = isinstance(data, torch.Tensor) and data.ndim == 2
         result = _to_tensor(scaler.transform(prepared, X))
         return result.unsqueeze(-1) if input_was_2d else result
+
+    def inverse_transform(
+        self, scaler, data: torch.Tensor, X: pd.DataFrame | None = None
+    ) -> torch.Tensor:
+        if X is None or len(X) != data.shape[0]:
+            raise ValueError("Pass one row of group columns per prediction sample.")
+        scale = _to_tensor(scaler.get_norm(X))
+        result = scaler({"prediction": data.reshape(len(X), -1), "target_scale": scale})
+        return result.reshape_as(data)

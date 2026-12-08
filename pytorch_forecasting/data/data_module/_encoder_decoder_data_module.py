@@ -280,22 +280,64 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
             datamodule was built with. The normalizer and scalers are fitted
             per column, so they only apply to data with the same schema.
         """
-        self._check_same_schema(data)
+        if isinstance(data, TimeSeries):
+            self._check_same_schema(self.time_series_metadata, data.get_metadata())
         new = super().with_data(data)
-
-        new._target_normalizer = copy.deepcopy(self._target_normalizer)
-        new._target_normalizer_fitted = self._target_normalizer_fitted
-        new._scalers = copy.deepcopy(self._scalers)
-        new._feature_scalers_fitted = self._feature_scalers_fitted
-        new._build_cont_scalers()
+        new.load_state(self.get_state())
         return new
 
-    def _check_same_schema(self, data: TimeSeries):
-        """Check if the schema of ``data`` differs from the one this was built with."""
-        if self.time_series_metadata is None:
+    def get_state(self) -> dict[str, Any]:
+        """Return a snapshot of the fitted target and feature transforms."""
+        return copy.deepcopy(
+            {
+                "target_normalizer": self._target_normalizer,
+                "target_normalizer_fitted": self._target_normalizer_fitted,
+                "scalers": self._scalers,
+                "feature_scalers_fitted": self._feature_scalers_fitted,
+                "schema": self.time_series_metadata,
+            }
+        )
+
+    def load_state(self, state: dict[str, Any]) -> None:
+        """Restore fitted transforms before setting up prediction data."""
+        if not state:
             return
-        expected = self.time_series_metadata
-        actual = data.get_metadata()
+        self._check_same_schema(state["schema"], self.time_series_metadata)
+        self._target_normalizer, self._scalers = copy.deepcopy(
+            (state["target_normalizer"], state["scalers"])
+        )
+        self._target_normalizer_fitted = state["target_normalizer_fitted"]
+        self._feature_scalers_fitted = state["feature_scalers_fitted"]
+        if self.time_series is not None:
+            self._build_cont_scalers()
+
+    def inverse_transform_predictions(
+        self, predictions: torch.Tensor, inputs: dict[str, Any]
+    ) -> torch.Tensor:
+        """Restore a prediction batch using the same scaling as decoder targets."""
+        normalizer = self._target_normalizer
+        # Sequence-local normalization affects encoder inputs only.
+        if (
+            normalizer is None
+            or not self._target_normalizer_fitted
+            or normalizer.fit_per_sequence
+        ):
+            return predictions
+
+        groups = self._get_group_dataframe(inputs["groups"].reshape(-1).tolist())
+        if not normalizer.is_multi:
+            return normalizer.inverse_transform(predictions, groups)
+
+        # Forecast columns are target-major, with any quantiles inside each target.
+        values = predictions.reshape(*predictions.shape[:2], self.n_targets, -1)
+        restored = normalizer.inverse_transform(values.movedim(2, -1), groups)
+        return restored.movedim(-1, 2).reshape_as(predictions)
+
+    @staticmethod
+    def _check_same_schema(expected, actual):
+        """Check if the schema of ``data`` differs from the one this was built with."""
+        if expected is None or actual is None:
+            return
         mismatched = [key for key in expected if actual[key] != expected[key]]
         if not mismatched:
             return
@@ -303,8 +345,8 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
             f"{key}: expected {expected[key]}, got {actual[key]}" for key in mismatched
         )
         raise ValueError(
-            "`with_data` requires the same schema as the data this datamodule was "
-            "built with, since the fitted normalizer and scalers apply per column. "
+            "Prediction data must have the same schema as the training data, "
+            "since the fitted normalizer and scalers apply per column. "
             f"Mismatch in {details}."
         )
 
@@ -403,36 +445,16 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
             min_prediction_length=self._min_prediction_length,
         )
 
-    def _get_group_dataframe(
-        self, series_idx: int, n_timesteps: int
-    ) -> pd.DataFrame | None:
-        """Build a DataFrame with group columns for a given series.
-
-        Parameters
-        ----------
-        series_idx : int
-            Index of the time series in the dataset.
-        n_timesteps : int
-            Number of timesteps to repeat group values for.
-
-        Returns
-        -------
-        pd.DataFrame or None
-            DataFrame with group columns repeated for each timestep,
-            or None if no group columns are defined.
-        """
+    def _get_group_dataframe(self, series_indices) -> pd.DataFrame | None:
+        """Build a DataFrame with one row of group values per series index."""
         ts = self.time_series
         if not ts._group:
             return None
 
-        group_id = ts._group_ids[series_idx]
-        if not isinstance(group_id, tuple):
-            group_id = (group_id,)
-
-        group_data = {
-            col: np.repeat(val, n_timesteps) for col, val in zip(ts._group, group_id)
-        }
-        return pd.DataFrame(group_data)
+        group_ids = [ts._group_ids[idx] for idx in series_indices]
+        if len(ts._group) == 1:
+            return pd.DataFrame({ts._group[0]: group_ids})
+        return pd.DataFrame(group_ids, columns=ts._group)
 
     def _coerce_sample(
         self, sample: dict
@@ -483,7 +505,7 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
             return target, target_original
 
         if not self._target_normalizer.fit_per_sequence:
-            X = self._get_group_dataframe(series_idx, target.shape[0])
+            X = self._get_group_dataframe([series_idx] * len(target))
             target = self._target_normalizer.transform(target, X)
 
         for i, is_enc in enumerate(self._target_normalizer.label_encoder_mask):
@@ -500,7 +522,7 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
             return continuous
 
         continuous = continuous.clone()
-        X = self._get_group_dataframe(series_idx, continuous.shape[0])
+        X = self._get_group_dataframe([series_idx] * len(continuous))
         feature_names = [
             self.time_series_metadata["cols"]["x"][idx]
             for idx in self.continuous_indices
@@ -559,8 +581,7 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
             sample = self.time_series[idx]
             target = sample["y"]
             all_targets.append(target)
-            n_timesteps = len(target)
-            all_groups.append(self._get_group_dataframe(series_idx, n_timesteps))
+            all_groups.append(self._get_group_dataframe([series_idx] * len(target)))
 
         if not all_targets:
             return
@@ -599,7 +620,7 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
                 feature_data = sample["x"][:, feat_idx]
                 feat_data.append(feature_data)
                 all_groups.append(
-                    self._get_group_dataframe(series_idx, len(feature_data))
+                    self._get_group_dataframe([series_idx] * len(feature_data))
                 )
 
             feat_data = torch.cat(feat_data, dim=0)
