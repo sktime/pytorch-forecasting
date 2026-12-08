@@ -1,3 +1,4 @@
+import contextlib
 from copy import deepcopy
 import pickle
 import warnings
@@ -828,4 +829,50 @@ def test_torch_normalizer_as_scaler():
     expected = (data["feature"] - data["feature"].mean()) / data["feature"].std(ddof=0)
     feature = dataset.data["reals"][:, dataset.reals.index("feature")]
     np.testing.assert_allclose(feature.numpy(), expected.to_numpy(), rtol=2e-3)
-    dataset[0]
+    # the scaled covariate is returned by __getitem__
+    x, _ = dataset[0]
+    np.testing.assert_allclose(
+        x["x_cont"][:, dataset.reals.index("feature")].numpy(),
+        expected.to_numpy()[: x["x_cont"].shape[0]],
+        rtol=2e-3,
+    )
+
+
+def test_torch_normalizer_as_scaler_gets_writeable_array():
+    """A ``TorchNormalizer`` scaler is passed a writeable array.
+
+    With pandas copy-on-write, ``Series.to_numpy()`` is a read-only view, which
+    ``torch.from_numpy`` warns about.
+    """
+    writeable = []
+
+    class RecordingNormalizer(TorchNormalizer):
+        def transform(self, y, *args, **kwargs):
+            if isinstance(y, np.ndarray):
+                writeable.append(y.flags.writeable)
+            return super().transform(y, *args, **kwargs)
+
+    data = pd.DataFrame(
+        {
+            "time_idx": np.arange(20),
+            "group": "a",
+            "value": np.arange(20, dtype=float),
+            "feature": np.arange(20, dtype=float) ** 2,
+        }
+    )
+    if int(pd.__version__.split(".")[0]) < 3:
+        copy_on_write = pd.option_context("mode.copy_on_write", True)
+    else:  # copy-on-write is always enabled
+        copy_on_write = contextlib.nullcontext()
+    with copy_on_write:
+        TimeSeriesDataSet(
+            data,
+            time_idx="time_idx",
+            target="value",
+            group_ids=["group"],
+            max_encoder_length=4,
+            max_prediction_length=2,
+            time_varying_unknown_reals=["value", "feature"],
+            scalers={"feature": RecordingNormalizer(transformation=None)},
+        )
+    assert writeable and all(writeable)

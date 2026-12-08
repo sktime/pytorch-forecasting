@@ -1411,7 +1411,9 @@ class TimeSeriesDataSet(Dataset):
                 # torch normalizers work on 1D data, while sklearn scalers
                 # below require 2D data with one column
                 if isinstance(values, pd.Series):
-                    values = values.to_numpy()
+                    # copy as with copy-on-write the array is a read-only
+                    # view, which PyTorch warns about
+                    values = values.to_numpy(copy=True)
                 return transform(values, **kwargs).reshape(-1)
             else:
                 if isinstance(values, pd.Series):
