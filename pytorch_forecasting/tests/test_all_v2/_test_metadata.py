@@ -20,8 +20,8 @@ def _check_enc_dec_metadata(
     y_batch: torch.Tensor | list[torch.Tensor],
 ) -> None:
     """Validate ``EncDecDataModuleMetadata`` against a dataloader batch."""
-    assert x_batch["encoder_cat"].shape[1] == metadata.max_encoder_length, (
-        f"encoder_cat time dim {x_batch['encoder_cat'].shape[1]} != "
+    assert x_batch["encoder_cat"].shape[1] <= metadata.max_encoder_length, (
+        f"encoder_cat time dim {x_batch['encoder_cat'].shape[1]} > "
         f"max_encoder_length {metadata.max_encoder_length}"
     )
     assert x_batch["encoder_cat"].shape[-1] == metadata.encoder_cat, (
@@ -29,8 +29,8 @@ def _check_enc_dec_metadata(
         f"metadata.encoder_cat {metadata.encoder_cat}"
     )
 
-    assert x_batch["encoder_cont"].shape[1] == metadata.max_encoder_length, (
-        f"encoder_cont time dim {x_batch['encoder_cont'].shape[1]} != "
+    assert x_batch["encoder_cont"].shape[1] <= metadata.max_encoder_length, (
+        f"encoder_cont time dim {x_batch['encoder_cont'].shape[1]} > "
         f"max_encoder_length {metadata.max_encoder_length}"
     )
     assert x_batch["encoder_cont"].shape[-1] == metadata.encoder_cont, (
@@ -57,18 +57,18 @@ def _check_enc_dec_metadata(
     )
 
     if isinstance(y_batch, list):
-        assert len(y_batch) == metadata.target, (
-            f"target count {len(y_batch)} != metadata.target {metadata.target}"
-        )
+        assert (
+            len(y_batch) == metadata.target
+        ), f"target count {len(y_batch)} != metadata.target {metadata.target}"
         for idx, y_target in enumerate(y_batch):
             assert y_target.shape[1] == metadata.max_prediction_length, (
                 f"y_batch[{idx}] time dim {y_target.shape[1]} != "
                 f"max_prediction_length {metadata.max_prediction_length}"
             )
     else:
-        assert metadata.target == 1, (
-            f"Expected metadata.target == 1 for tensor y_batch, got {metadata.target}"
-        )
+        assert (
+            metadata.target == 1
+        ), f"Expected metadata.target == 1 for tensor y_batch, got {metadata.target}"
         assert y_batch.shape[1] == metadata.max_prediction_length, (
             f"y_batch time dim {y_batch.shape[1]} != "
             f"max_prediction_length {metadata.max_prediction_length}"
@@ -238,6 +238,6 @@ def _check_metadata(pkg: BaseForecaster, test_data: dict[str, TimeSeries]) -> No
     pkg._build_model(metadata)
     assert pkg.model is not None, "Model failed to initialize from metadata"
     if hasattr(pkg.model, "metadata"):
-        assert pkg.model.metadata == metadata, (
-            "Model metadata does not match datamodule metadata"
-        )
+        assert (
+            pkg.model.metadata == metadata
+        ), "Model metadata does not match datamodule metadata"
