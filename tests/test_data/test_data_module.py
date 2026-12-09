@@ -798,7 +798,35 @@ def test_scaler_adapter_inverse_transform_preserves_forecast_shape(normalizer):
     torch.testing.assert_close(restored, values.reshape_as(scaled))
 
 
-def test_inverse_transform_grouped_multi_target_quantiles():
+def test_scaler_adapter_inverse_transform_accepts_empty_forecasts():
+    adapter = ScalerAdapter(StandardScaler()).fit(torch.arange(4, dtype=torch.float32))
+    predictions = torch.empty(0, 2, 3)
+    torch.testing.assert_close(adapter.inverse_transform(predictions), predictions)
+
+
+def test_scaler_adapter_inverse_transform_preserves_encoded_labels():
+    adapter = ScalerAdapter(NaNLabelEncoder())
+    encoded = adapter.fit_transform(pd.Series(["up", "down", "up"]))
+    torch.testing.assert_close(adapter.inverse_transform(encoded), encoded)
+
+
+def test_scaler_adapter_inverse_transform_requires_groups_per_sample():
+    adapter = ScalerAdapter(GroupNormalizer(groups=["group"]))
+    groups = pd.DataFrame({"group": ["a"]})
+
+    with pytest.raises(ValueError, match="one row of group columns"):
+        adapter.inverse_transform(torch.zeros(2, 3), groups)
+
+
+def test_scaler_adapter_inverse_transform_requires_one_column_per_target():
+    adapter = ScalerAdapter(MultiNormalizer([TorchNormalizer(), TorchNormalizer()]))
+
+    with pytest.raises(ValueError, match="last axis must match"):
+        adapter.inverse_transform(torch.zeros(2, 3))
+
+
+@pytest.mark.parametrize("scale_by_group", [False, True])
+def test_inverse_transform_grouped_multi_target_quantiles(scale_by_group):
     frame = pd.DataFrame(
         {
             "group": np.repeat(["a", "b", "c"], 8),
@@ -814,7 +842,10 @@ def test_inverse_transform_grouped_multi_target_quantiles():
         max_prediction_length=2,
         train_val_test_split=(2 / 3, 1 / 3, 0),
         target_normalizer=MultiNormalizer(
-            [GroupNormalizer(groups=["group"]), TorchNormalizer()]
+            [
+                GroupNormalizer(groups=["group"], scale_by_group=scale_by_group),
+                TorchNormalizer(),
+            ]
         ),
     )
     dm.setup("fit")
@@ -832,3 +863,29 @@ def test_inverse_transform_grouped_multi_target_quantiles():
         ]
     ).float()
     torch.testing.assert_close(restored, expected.unsqueeze(-1).expand_as(restored))
+
+
+def test_load_state_before_attaching_data_preserves_target_schema():
+    frame = pd.DataFrame({"time": np.arange(8), "first": 10.0, "second": 100.0})
+    data = TimeSeries(frame, time="time", target=["first", "second"])
+    config = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=4,
+        max_prediction_length=2,
+        train_val_test_split=(1, 0, 0),
+        target_normalizer=[TorchNormalizer(), TorchNormalizer()],
+    )
+    fitted = config.with_data(data)
+    fitted.setup("fit")
+
+    config.load_state(fitted.get_state())
+    config.load_state({})
+    swapped = TimeSeries(frame, time="time", target=["second", "first"])
+    with pytest.raises(ValueError, match="same schema"):
+        config.with_data(swapped)
+    assert config.get_state()["schema"] == data.get_metadata()
+
+    attached = config.with_data(data)
+    predictions = torch.zeros(1, 1, 2)
+    inputs = {"groups": torch.tensor([[0]])}
+    restored = attached.inverse_transform_predictions(predictions, inputs)
+    torch.testing.assert_close(restored, torch.tensor([[[10.0, 100.0]]]))

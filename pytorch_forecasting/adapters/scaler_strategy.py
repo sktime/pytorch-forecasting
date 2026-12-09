@@ -144,6 +144,12 @@ class GroupNormalizerStrategy(ScalerStrategy):
     ) -> torch.Tensor:
         if X is None or len(X) != data.shape[0]:
             raise ValueError("Pass one row of group columns per prediction sample.")
-        scale = _to_tensor(scaler.get_norm(X))
+        if scaler._groups and not scaler.scale_by_group:
+            # Index joins can reorder duplicate group keys on older pandas.
+            group_index = X.set_index(scaler._groups).index
+            norm = scaler.norm_.reindex(group_index).fillna(scaler.missing_).to_numpy()
+        else:
+            norm = scaler.get_norm(X)
+        scale = _to_tensor(norm)
         result = scaler({"prediction": data.reshape(len(X), -1), "target_scale": scale})
         return result.reshape_as(data)

@@ -171,6 +171,7 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
         self._cont_scalers = []
         self._target_normalizer_fitted = False
         self._feature_scalers_fitted = False
+        self._fitted_schema = None
 
         super().__init__(
             time_series=self.time_series,
@@ -281,7 +282,9 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
             per column, so they only apply to data with the same schema.
         """
         if isinstance(data, TimeSeries):
-            self._check_same_schema(self.time_series_metadata, data.get_metadata())
+            self._check_same_schema(
+                self.time_series_metadata or self._fitted_schema, data.get_metadata()
+            )
         new = super().with_data(data)
         new.load_state(self.get_state())
         return new
@@ -294,17 +297,17 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
                 "target_normalizer_fitted": self._target_normalizer_fitted,
                 "scalers": self._scalers,
                 "feature_scalers_fitted": self._feature_scalers_fitted,
-                "schema": self.time_series_metadata,
+                "schema": self.time_series_metadata or self._fitted_schema,
             }
         )
 
     def load_state(self, state: dict[str, Any]) -> None:
-        """Restore fitted transforms before setting up prediction data."""
+        """Restore fitted transforms and the schema they were fitted against."""
         if not state:
             return
         self._check_same_schema(state["schema"], self.time_series_metadata)
-        self._target_normalizer, self._scalers = copy.deepcopy(
-            (state["target_normalizer"], state["scalers"])
+        self._target_normalizer, self._scalers, self._fitted_schema = copy.deepcopy(
+            (state["target_normalizer"], state["scalers"], state["schema"])
         )
         self._target_normalizer_fitted = state["target_normalizer_fitted"]
         self._feature_scalers_fitted = state["feature_scalers_fitted"]

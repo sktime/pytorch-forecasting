@@ -46,6 +46,25 @@ def test_predictions_moved_to_cpu_prediction_mode():
     assert cb.predictions[0].grad_fn is None
 
 
+def test_prediction_transform_receives_stacked_targets_and_batch_inputs():
+    outputs = [_make_tensor(4, 5, 3), _make_tensor(4, 5, 3) + 1]
+    batch = _make_batch()
+    transformed = torch.full((4, 5, 2, 3), 10.0)
+    transform = MagicMock(return_value=transformed)
+    cb = PredictCallback(mode="quantiles", prediction_transform=transform)
+    pl_module = _make_pl_module(return_value=outputs)
+
+    cb.on_predict_batch_end(_make_trainer(), pl_module, outputs, batch, batch_idx=0)
+
+    transform.assert_called_once()
+    predictions, inputs = transform.call_args.args
+    assert inputs is batch[0]
+    assert predictions.grad_fn is None
+    torch.testing.assert_close(predictions[:, :, 0], outputs[0].detach())
+    torch.testing.assert_close(predictions[:, :, 1], outputs[1].detach())
+    assert cb.predictions[0] is transformed
+
+
 def test_raw_mode_dict_moved_to_cpu():
     """Raw mode dict outputs are detached and moved to CPU before collection."""
     outputs = {
