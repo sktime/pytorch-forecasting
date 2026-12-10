@@ -814,3 +814,34 @@ def test_encoder_normalizer_normalizes_y():
     # series is linear, so y carries on from the encoder by one constant step
     step = target_past[-1] - target_past[-2]
     assert torch.allclose(y[0], target_past[-1] + step, atol=1e-4)
+
+
+def test_shared_encoder_normalizer_keeps_fit_per_target():
+    """One `EncoderNormalizer` passed for two targets is fitted for each of them."""
+    n = 200
+    df = pd.DataFrame(
+        {
+            "group": np.repeat([0, 1], n),
+            "time": np.tile(pd.date_range("2020-01-01", periods=n), 2),
+            "target1": np.tile(np.arange(n, dtype=float) * 10.0 + 100.0, 2),
+            "target2": np.tile(np.arange(n, dtype=float), 2),
+        }
+    )
+    ts = TimeSeries(
+        data=df, time="time", target=["target1", "target2"], group=["group"]
+    )
+    normalizer = EncoderNormalizer()
+    dm = EncoderDecoderTimeSeriesDataModule(
+        time_series=ts,
+        max_encoder_length=12,
+        max_prediction_length=6,
+        batch_size=1,
+        target_normalizer=[normalizer, normalizer],
+    )
+    dm.setup("fit")
+
+    _, y = dm.train_dataset[0]
+
+    # both series are linear, so they are identical once normalized
+    assert y[0].abs().max() < 10.0
+    assert torch.allclose(y[0], y[1], atol=1e-4)

@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 import pandas as pd
 import torch
 
@@ -78,6 +80,11 @@ class ScalerAdapter:
 
         if self.is_multi:
             self._sub_adapters = [ScalerAdapter(norm) for norm in scaler.normalizers]
+            # each target needs its own encoder fit, even if the same instance
+            # was passed for several targets
+            for sub in self._sub_adapters:
+                if sub.fit_per_sequence:
+                    sub._scaler = deepcopy(sub._scaler)
             self._strategy = None
             self.is_label_encoder = False
             self.fit_per_sequence = any(a.fit_per_sequence for a in self._sub_adapters)
