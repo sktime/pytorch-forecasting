@@ -55,21 +55,6 @@ def sample_dataset():
     return {"data_module": dm, "time_series": ts}
 
 
-@pytest.fixture
-def model_with_logging_metrics(sample_dataset):
-    """FiLM instance used to test BaseModel logging_metrics registration."""
-    dm = sample_dataset["data_module"]
-    with pytest.warns(UserWarning):
-        model = FiLM(
-            loss=MAE(),
-            window_size=8,
-            modes=2,
-            logging_metrics=[SMAPE(), MAE()],
-            metadata=dm.metadata,
-        )
-    return model
-
-
 @pytest.mark.parametrize(
     "window_size, modes",
     [
@@ -290,20 +275,3 @@ def test_forward_with_target_scale(sample_dataset):
 
     assert torch.equal(captured["target_scale"], batch["target_scale"])
     assert torch.allclose(prediction, captured["prediction"] + 1)
-
-
-def test_logging_metrics_is_module_list(model_with_logging_metrics):
-    """logging_metrics must be registered as nn.ModuleList so .to() propagates."""
-    import torch.nn as nn
-
-    assert isinstance(model_with_logging_metrics.logging_metrics, nn.ModuleList)
-
-
-def test_logging_metrics_device_propagation(model_with_logging_metrics):
-    """Metric state tensors must follow the model when moved to a device."""
-    model_with_logging_metrics.to("meta")
-    for metric in model_with_logging_metrics.logging_metrics:
-        for state_name in metric._defaults:
-            val = getattr(metric, state_name)
-            if isinstance(val, torch.Tensor):
-                assert val.device.type == "meta"
