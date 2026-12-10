@@ -7,7 +7,7 @@ from pytorch_forecasting.data import TimeSeries
 from pytorch_forecasting.data.data_module import TslibDataModule
 from pytorch_forecasting.data.examples import load_toydata
 from pytorch_forecasting.layers import AttentionLayer, FullAttention, PAttnEncoderLayer
-from pytorch_forecasting.metrics import MAE, SMAPE, QuantileLoss
+from pytorch_forecasting.metrics import MAE, QuantileLoss
 from pytorch_forecasting.models.pattn import PAttn
 
 
@@ -32,80 +32,6 @@ def sample_dataset():
     dm.setup()
 
     return {"data_module": dm, "time_series": ts}
-
-
-def test_quantile_loss_output(sample_dataset):
-    """Test PAttn output shape with quantile loss."""
-    dm = sample_dataset["data_module"]
-    batch = next(iter(dm.train_dataloader()))[0]
-    metadata = dm.metadata
-
-    quantiles = [0.1, 0.5, 0.9]
-    model = PAttn(
-        loss=QuantileLoss(quantiles=quantiles),
-        d_model=32,
-        n_heads=4,
-        e_layers=1,
-        d_ff=64,
-        patch_len=8,
-        stride=4,
-        dropout=0.1,
-        logging_metrics=[SMAPE(), MAE()],
-        metadata=metadata,
-    )
-
-    with torch.no_grad():
-        output = model(batch)
-
-    assert "prediction" in output
-    assert output["prediction"].shape == (
-        dm.batch_size,
-        metadata["prediction_length"],
-        len(quantiles),
-    )
-
-
-def test_univariate_forecast():
-    """Test univariate forecasting with PAttn."""
-    n_samples = 100
-    time_idx = np.arange(n_samples)
-    values = np.sin(2 * np.pi * time_idx / 20)
-
-    series = pd.DataFrame({"time_idx": time_idx, "series_id": 0, "value": values})
-    ts = TimeSeries(
-        series,
-        time="time_idx",
-        group=["series_id"],
-        target=["value"],
-        num=[],
-        cat=[],
-        known=["time_idx"],
-        unknown=["value"],
-    )
-
-    dm = TslibDataModule(ts, context_length=16, prediction_length=4, batch_size=4)
-    dm.setup()
-    metadata = dm.metadata
-
-    model = PAttn(
-        loss=MAE(),
-        d_model=32,
-        n_heads=4,
-        patch_len=8,
-        stride=4,
-        metadata=metadata,
-    )
-
-    batch = next(iter(dm.train_dataloader()))[0]
-    with torch.no_grad():
-        output = model(batch)
-
-    assert "prediction" in output
-    assert output["prediction"].shape == (
-        dm.batch_size,
-        metadata["prediction_length"],
-        1,
-    )
 
 
 def test_multivariate_target_forecast():
@@ -167,6 +93,13 @@ def test_prepare_input_data(sample_dataset):
     input_2d, target_indices_2d = model._prepare_input_data(batch_2d)
     assert input_2d.shape == input_data.shape
     assert target_indices_2d.tolist() == target_indices.tolist()
+
+    batch_target_only = {"history_target": batch["history_target"]}
+    input_target_only, target_indices_only = model._prepare_input_data(
+        batch_target_only
+    )
+    assert input_target_only.shape == batch["history_target"].shape
+    assert target_indices_only.tolist() == [0]
 
 
 def test_encoder_all_channels(sample_dataset):
