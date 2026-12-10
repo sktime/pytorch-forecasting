@@ -126,25 +126,10 @@ def test_optimizer_instance():
 
 
 def test_forecaster_linkage_all_v2_models():
-    """Every v2 model resolves both ``forecaster`` and compatibility ``pkg``."""
+    """Every v2 model resolves ``forecaster`` and drops v1 ``pkg``."""
     forecasters = all_objects(object_types="forecaster_pytorch_v2")
     assert len(forecasters) > 0
     for _, forecaster_cls in forecasters:
         model_cls = forecaster_cls.get_cls()
         assert model_cls.forecaster is forecaster_cls
-        assert model_cls.pkg is forecaster_cls
-
-
-def test_forecaster_legacy_pkg_fallback():
-    """Subclasses still defining ``_pkg`` resolve via ``forecaster``."""
-
-    class _LegacyForecaster:
-        pass
-
-    class LegacyPkgModel(DummyModel):
-        @classmethod
-        def _pkg(cls):
-            return _LegacyForecaster
-
-    assert LegacyPkgModel.forecaster is _LegacyForecaster
-    assert LegacyPkgModel.pkg is _LegacyForecaster
+        assert not hasattr(model_cls, "pkg")
