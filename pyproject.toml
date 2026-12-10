@@ -116,7 +116,7 @@ docs = [
   "docutils",
 ]
 
-github-actions = ["pytest-github-actions-annotate-failures<0.4.3"]
+github-actions = ["pytest-github-actions-annotate-failures<0.4.4"]
 
 [tool.setuptools.packages.find]
 include = ["pytorch_forecasting", "pytorch_forecasting.*"]
