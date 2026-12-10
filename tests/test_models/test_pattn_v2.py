@@ -175,28 +175,40 @@ def test_invalid_init_params(sample_dataset, kwargs, match):
 
 
 def test_forward_with_target_scale(sample_dataset):
-    """Test that prediction uses target scaling when target_scale is provided."""
+    """Test that forward rescales predictions along the batch axis."""
     dm = sample_dataset["data_module"]
     batch = next(iter(dm.train_dataloader()))[0]
+    # Slice to B=2 so batch_size (2) != prediction_length (4)
+    batch_unscaled = {k: v[:2] for k, v in batch.items()}
 
     model = PAttn(loss=MAE(), d_model=16, n_heads=4, metadata=dm.metadata)
-    batch["target_scale"] = {
-        "scale": torch.ones(batch["history_target"].shape[0], 1),
-        "center": torch.zeros(batch["history_target"].shape[0], 1),
+    model.eval()
+
+    with torch.no_grad():
+        base_pred = model(batch_unscaled)["prediction"]
+
+    scale = torch.tensor([[2.0], [5.0]])
+    center = torch.tensor([[1.0], [-3.0]])
+    batch_scaled = {
+        **batch_unscaled,
+        "target_scale": {"scale": scale, "center": center},
     }
 
-    captured = {}
+    with torch.no_grad():
+        scaled_pred = model(batch_scaled)["prediction"]
 
-    def mock_transform_output(prediction, target_scale):
-        captured["prediction"] = prediction
-        captured["target_scale"] = target_scale
-        return prediction + 1
+    expected = base_pred * scale.unsqueeze(1) + center.unsqueeze(1)
+    assert scaled_pred.shape == base_pred.shape
+    assert torch.allclose(scaled_pred, expected)
 
-    model.transform_output = mock_transform_output
-    prediction = model(batch)["prediction"]
+    q_pred = torch.ones(2, 4, 3)
+    scaled_1d = model.transform_output(
+        q_pred, {"scale": scale.squeeze(-1), "center": center.squeeze(-1)}
+    )
+    assert torch.allclose(scaled_1d, q_pred * scale.unsqueeze(1) + center.unsqueeze(1))
 
-    assert captured["target_scale"] is batch["target_scale"]
-    assert torch.allclose(prediction, captured["prediction"] + 1)
+    with pytest.raises(ValueError, match="scale and center"):
+        model.transform_output(base_pred, {})
 
 
 def test_pattn_encoder_layer_output_shape():

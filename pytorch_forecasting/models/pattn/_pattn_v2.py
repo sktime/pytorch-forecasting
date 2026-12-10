@@ -73,6 +73,13 @@ class PAttn(TslibBaseModel):
     [1] Are Language Models Actually Useful for Time Series Forecasting?
         (https://arxiv.org/abs/2406.16964).
     [2] https://github.com/thuml/Time-Series-Library/blob/main/models/PAttn.py
+
+    Notes
+    -----
+    PAttn processes each channel independently without cross-channel interaction,
+    so past continuous covariates in ``history_cont`` do not influence target
+    forecasts. Multi-target training via ``MultiLoss`` is not yet supported in
+    the v2 base framework.
     """
 
     @classmethod
@@ -300,3 +307,44 @@ class PAttn(TslibBaseModel):
             prediction = self.transform_output(prediction, x["target_scale"])
 
         return {"prediction": prediction}
+
+    def transform_output(
+        self,
+        y_hat: torch.Tensor | list[torch.Tensor],
+        target_scale: dict[str, torch.Tensor] | None,
+    ) -> torch.Tensor | list[torch.Tensor]:
+        """
+        Rescale model output back to original scale aligned on the batch axis.
+
+        Parameters
+        ----------
+        y_hat : torch.Tensor | list[torch.Tensor]
+            Model prediction tensor of shape
+            ``(batch_size, prediction_length, n_targets)`` or
+            ``(batch_size, prediction_length, n_quantiles)``.
+        target_scale : dict[str, torch.Tensor] | None
+            Dictionary with ``"scale"`` and ``"center"`` tensors.
+
+        Returns
+        -------
+        torch.Tensor | list[torch.Tensor]
+            Rescaled prediction tensor.
+        """
+        if (
+            not target_scale
+            or "scale" not in target_scale
+            or "center" not in target_scale
+        ):
+            raise ValueError("Cannot transform output without scale and center.")
+
+        aligned = []
+        for tensor in (target_scale["scale"], target_scale["center"]):
+            if tensor.ndim <= 1:
+                tensor = tensor.reshape((-1,) + (1,) * (y_hat.ndim - 1))
+            else:
+                while tensor.dim() < y_hat.dim():
+                    tensor = tensor.unsqueeze(1)
+            aligned.append(tensor)
+
+        scale, center = aligned
+        return y_hat * scale + center
