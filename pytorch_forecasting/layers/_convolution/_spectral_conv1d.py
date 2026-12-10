@@ -55,13 +55,13 @@ class SpectralConv1d(nn.Module):
         Parameters
         ----------
         x: torch.Tensor
-            Input of shape ``(batch_size, channels, features, seq_len)``.
+            Input of shape ``(batch_size, features, in_channels, seq_len)``.
 
         Returns
         -------
         torch.Tensor
-            Filtered output of the same shape as the input when
-            ``in_channels == out_channels``.
+            Filtered output of shape
+            ``(batch_size, features, out_channels, seq_len)``.
         """
         seq_len = x.size(-1)
         x_ft = torch.fft.rfft(x, dim=-1)
@@ -72,7 +72,7 @@ class SpectralConv1d(nn.Module):
             self.out_channels,
             x_ft.size(-1),
             device=x.device,
-            dtype=torch.cfloat,
+            dtype=x_ft.dtype,
         )
         out_ft[..., :n_modes] = self._compl_mul1d(
             "bjix,iox->bjox",
