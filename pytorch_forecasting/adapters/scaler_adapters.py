@@ -199,3 +199,36 @@ class ScalerAdapter:
             col = sub.fit_transform(col, X) if sub.fit_per_sequence else col
             columns.append(col.unsqueeze(-1))
         return torch.cat(columns, dim=-1)
+
+    def inverse_transform(
+        self, data: torch.Tensor, X: pd.DataFrame = None
+    ) -> torch.Tensor:
+        """
+        Inverse scale.
+
+        Parameters
+        ----------
+        data : torch.Tensor
+            Scaled data of shape ``(n_samples,)`` for single-target or
+            ``(n_samples, n_targets)`` for multi-target.
+        X : pd.DataFrame, optional
+            Group columns, one row per sample. Required when scaler is
+            GroupNormalizer or when MultiNormalizer contains GroupNormalizer
+            sub-normalizers.
+
+        Returns
+        -------
+        torch.Tensor
+            De-scaled data, same shape as input.
+        """
+        if self._scaler is None or self.fit_per_sequence:
+            return data
+        if self.is_multi:
+            columns = [
+                sub.inverse_transform(data[:, idx], X)
+                for idx, sub in enumerate(self._sub_adapters)
+            ]
+            return torch.stack(columns, dim=-1)
+        if self.is_label_encoder:
+            return data
+        return self._strategy.inverse_transform(self._scaler, data, X)
