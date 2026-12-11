@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 import pytest
 from skbase.utils.dependencies import _check_soft_dependencies
 import torch
+from torch import nn
 from torch.nn.utils import rnn
 
 from pytorch_forecasting import TemporalFusionTransformer, TimeSeriesDataSet
@@ -12,14 +13,20 @@ from pytorch_forecasting.data import NaNLabelEncoder
 from pytorch_forecasting.data.encoders import TorchNormalizer
 from pytorch_forecasting.metrics import (
     MAE,
+    MAPE,
+    MASE,
+    RMSE,
     SMAPE,
     BetaDistributionLoss,
     ImplicitQuantileNetworkDistributionLoss,
     LogNormalDistributionLoss,
     MultivariateNormalDistributionLoss,
     NegativeBinomialDistributionLoss,
+    NNLossAdapter,
     NormalDistributionLoss,
+    PoissonLoss,
     QuantileLoss,
+    TweedieLoss,
 )
 from pytorch_forecasting.metrics.base_metrics import (
     AggregationMetric,
@@ -631,3 +638,237 @@ def test_composite_metric_immutability():
     assert base is not rscaled
     assert base._weights == original_weights
     assert rscaled._weights == [w * 3.0 for w in original_weights]
+
+
+@pytest.mark.parametrize(
+    "metric_factory,extra_dim",
+    [
+        (MAE, None),
+        (SMAPE, None),
+        (MAPE, None),
+        (RMSE, None),
+        (PoissonLoss, None),
+        (TweedieLoss, None),
+        (lambda: QuantileLoss(quantiles=[0.1, 0.5, 0.9]), 3),
+        (NormalDistributionLoss, 4),
+        (lambda: NNLossAdapter(nn.L1Loss()), None),
+    ],
+)
+def test_multihorizon_weighted_mean_invariants(metric_factory, extra_dim):
+    """Black-box check: 0/1 masking and constant scaling match weighted mean."""
+    torch.manual_seed(0)
+    y = torch.rand(3, 4) + 0.5
+    pred_shape = (3, 4, extra_dim) if extra_dim is not None else (3, 4)
+    y_pred = torch.rand(pred_shape) + 0.5
+    # 1. Constant scaling invariance (integer and fractional constants).
+    metric = metric_factory()
+    if isinstance(metric, NormalDistributionLoss):
+        # NormalDistributionLoss requires rescale_parameters to bind _transformation.
+        normalizer = TorchNormalizer().fit(y.flatten())
+        target_scale = normalizer.get_parameters().unsqueeze(0).expand(3, -1)
+        y_pred = metric.rescale_parameters(
+            y_pred[..., :2], target_scale=target_scale, encoder=normalizer
+        )
+    unweighted = metric(y_pred, y)
+    for scale in (2.0, 0.25):
+        const_w = torch.full((3, 4), scale)
+        torch.testing.assert_close(metric(y_pred, (y, const_w)), unweighted)
+
+    # 2. Sample-level (B,) 0/1 masking matches unweighted metric on active rows.
+    sample_mask = torch.tensor([1.0, 0.0, 1.0])
+    active_rows = torch.tensor([0, 2])
+    torch.testing.assert_close(
+        metric(y_pred, (y, sample_mask)),
+        metric(y_pred[active_rows], y[active_rows]),
+    )
+
+    # 3. Step-level (B, T) 0/1 masking matches unweighted metric on active steps.
+    step_mask = torch.tensor(
+        [
+            [1.0, 0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0, 0.0],
+        ]
+    )
+    active = step_mask.bool()
+    expected_step = metric(y_pred[active].unsqueeze(0), y[active].unsqueeze(0))
+    torch.testing.assert_close(metric(y_pred, (y, step_mask)), expected_step)
+
+
+@pytest.mark.parametrize("weight_shape", [(3,), (3, 4), (3, 4, 3)])
+def test_multihorizon_quantile_weighted_broadcast(weight_shape):
+    """Check 3D QuantileLoss aligns denominator with dim_normalizer across shapes."""
+    torch.manual_seed(1)
+    y_pred = torch.randn(3, 4, 3)
+    y = torch.randn(3, 4)
+    weight = torch.rand(weight_shape) + 0.1
+
+    metric = QuantileLoss(quantiles=[0.1, 0.5, 0.9])
+    res = metric(y_pred, (y, weight))
+
+    per_elem = metric.loss(y_pred, y)
+    w = weight
+    while w.ndim < per_elem.ndim:
+        w = w.unsqueeze(-1)
+    w = w.expand_as(per_elem)
+    expected = (per_elem * w).sum() / w.sum()
+    torch.testing.assert_close(res, expected)
+
+
+def test_multihorizon_weighted_packed_sequence_masks_padded_weights():
+    """Padded weights beyond sequence length must not affect weighted mean."""
+    y_pred = torch.tensor([[1.0, 1.0, 2.0], [5.0, 100.0, 100.0]])
+    y = torch.zeros(2, 3)
+    lengths = torch.tensor([3, 1], dtype=torch.long)
+    y_packed = rnn.pack_padded_sequence(
+        y, lengths=lengths, batch_first=True, enforce_sorted=False
+    )
+    # Give huge weight to padded slots to ensure mask_losses zeroes them out.
+    weights = torch.tensor([[1.0, 1.0, 1.0], [2.0, 999.0, 999.0]])
+
+    res = MAE()(y_pred, (y_packed, weights))
+    # Valid errors: sample 0 -> [1, 1, 2] w=[1, 1, 1]; sample 1 -> [5] w=[2].
+    expected = torch.tensor(
+        (1.0 * 1.0 + 1.0 * 1.0 + 2.0 * 1.0 + 5.0 * 2.0) / (1.0 + 1.0 + 1.0 + 2.0)
+    )
+    torch.testing.assert_close(res, expected)
+
+
+def test_multihorizon_weighted_multibatch_state_and_gradients():
+    """White-box state check across batches and gradient flow via forward()."""
+    metric = MAE()
+    y_pred_1 = torch.tensor([[1.0, 3.0]])
+    y_1 = torch.zeros(1, 2)
+    y_pred_2 = torch.tensor([[5.0, 7.0]])
+    y_2 = torch.zeros(1, 2)
+    w_2 = torch.tensor([[0.5, 0.0]])
+
+    # Batch 1 unweighted (2 steps -> weight=2.0), Batch 2 weighted (weight=0.5).
+    metric.update(y_pred_1, y_1)
+    metric.update(y_pred_2, (y_2, w_2))
+
+    assert metric.lengths.dtype == torch.long
+    assert metric.lengths.item() == 4
+    torch.testing.assert_close(metric.weights, torch.tensor(2.5))
+
+    res = metric.compute()
+    expected = torch.tensor((1.0 + 3.0 + 5.0 * 0.5) / 2.5)
+    torch.testing.assert_close(res, expected)
+
+    metric.reset()
+    assert metric.losses.item() == 0.0
+    assert metric.lengths.item() == 0
+    assert metric.weights.item() == 0.0
+
+    # Verify gradient propagation through weighted forward() for training losses.
+    y_pred_grad = torch.tensor([[1.0, 5.0]], requires_grad=True)
+    y_grad = torch.zeros(1, 2)
+    w_grad = torch.tensor([[1.0, 0.0]])
+    loss = MAE()(y_pred_grad, (y_grad, w_grad))
+    loss.backward()
+    torch.testing.assert_close(y_pred_grad.grad, torch.tensor([[1.0, 0.0]]))
+
+
+@pytest.mark.parametrize("reduction", ["mean", "sqrt-mean"])
+def test_multihorizon_weighted_none_reduction_and_zero_weight(reduction):
+    """Verify reduction='none', differentiable zero-weight handling, and NaN guard."""
+    y_pred = torch.tensor([[1.0, 2.0], [3.0, 4.0]], requires_grad=True)
+    y = torch.zeros(2, 2)
+    w = torch.tensor([1.0, 0.5])
+
+    res_none = MAE(reduction="none")(y_pred, (y, w))
+    torch.testing.assert_close(res_none, torch.tensor([[1.0, 2.0], [1.5, 2.0]]))
+
+    zero_loss = MAE(reduction=reduction)(y_pred, (y, torch.zeros(2, 2)))
+    torch.testing.assert_close(zero_loss, torch.tensor(0.0))
+    assert zero_loss.requires_grad
+    zero_loss.backward()
+    torch.testing.assert_close(y_pred.grad, torch.zeros_like(y_pred))
+
+    metric = MAE(reduction=reduction)
+    with pytest.raises(AssertionError, match="Loss should not be nan"):
+        metric.reduce_loss(
+            torch.tensor(float("nan")),
+            lengths=torch.tensor([2]),
+            weights=torch.tensor(0.0),
+        )
+
+
+def test_multihorizon_float16_large_count_denominator():
+    """Ensure float16 batches with >=65536 elements do not overflow denominator."""
+    y_pred_fp16 = torch.full((1024, 64), 0.125, dtype=torch.float16)
+    y_fp16 = torch.zeros((1024, 64), dtype=torch.float16)
+
+    for weight in (
+        None,
+        torch.ones((1024, 64), dtype=torch.float16),
+        torch.tensor(1.0, dtype=torch.float16),
+    ):
+        target = y_fp16 if weight is None else (y_fp16, weight)
+        pred = y_pred_fp16.detach().clone().requires_grad_(True)
+        loss = MAE()(pred, target)
+        assert torch.isfinite(loss)
+        torch.testing.assert_close(loss, torch.tensor(0.125))
+        loss.backward()
+        assert torch.isfinite(pred.grad).all()
+        assert pred.grad.abs().sum() > 0
+
+
+def test_multihorizon_sequence_level_loss_unit_weight_invariance():
+    """Verify sequence-level (B, 1) losses match unweighted under unit weights."""
+
+    class _SequenceLevelMetric(MAE):
+        def loss(self, y_pred, target):
+            return super().loss(y_pred, target).sum(dim=-1, keepdim=True)
+
+    torch.manual_seed(42)
+    y_pred = torch.randn(3, 4)
+    y = torch.randn(3, 4)
+
+    metric = _SequenceLevelMetric()
+    unweighted = metric(y_pred, y)
+    torch.testing.assert_close(metric(y_pred, (y, torch.ones(3))), unweighted)
+    torch.testing.assert_close(metric(y_pred, (y, torch.full((3,), 2.5))), unweighted)
+
+    active_rows = torch.tensor([0, 2])
+    torch.testing.assert_close(
+        metric(y_pred, (y, torch.tensor([1.0, 0.0, 1.0]))),
+        metric(y_pred[active_rows], y[active_rows]),
+    )
+
+
+def test_mase_weighted_mean():
+    """Verify MASE supports both (B,) and (B, T) weights via weighted mean."""
+    encoder_target = torch.tensor([[0.0, 2.0, 4.0], [0.0, 1.0, 2.0]])
+    decoder_target = torch.zeros(2, 2)
+    y_pred = torch.tensor([[1.0, 1.0], [5.0, 5.0]])
+    encoder_lengths = torch.tensor([3, 3], dtype=torch.long)
+
+    metric = MASE()
+    metric.update(
+        y_pred,
+        (decoder_target, torch.tensor([1.0, 0.0])),
+        encoder_target,
+        encoder_lengths,
+    )
+    res_sample = metric.compute()
+
+    ref = MASE()
+    ref.update(
+        y_pred[:1],
+        decoder_target[:1],
+        encoder_target[:1],
+        encoder_lengths[:1],
+    )
+    torch.testing.assert_close(res_sample, ref.compute())
+
+    metric.reset()
+    metric.update(
+        y_pred,
+        (decoder_target, torch.tensor([[2.0, 2.0], [2.0, 2.0]])),
+        encoder_target,
+        encoder_lengths,
+    )
+    ref_full = MASE()
+    ref_full.update(y_pred, decoder_target, encoder_target, encoder_lengths)
+    torch.testing.assert_close(metric.compute(), ref_full.compute())

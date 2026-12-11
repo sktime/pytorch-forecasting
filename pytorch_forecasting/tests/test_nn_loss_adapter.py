@@ -142,9 +142,9 @@ def test_nn_loss_adapter_single_target():
     weight = torch.rand(4, 5)
     loss_weighted = adapter(y_pred, (target, weight))
 
-    # MultiHorizonMetric weight semantics: sum(l*w) / sum(lengths)
+    # MultiHorizonMetric weight semantics: sum(l*w) / sum(w)
     raw_loss = nn.MSELoss(reduction="none")(y_pred.squeeze(-1), target)
-    expected_weighted_loss = (raw_loss * weight).sum() / raw_loss.numel()
+    expected_weighted_loss = (raw_loss * weight).sum() / weight.sum()
     assert torch.allclose(loss_weighted, expected_weighted_loss)
 
 
@@ -246,7 +246,7 @@ def test_nn_loss_adapter_to_prediction():
 
 
 def test_nn_loss_adapter_weighted_mean_matches_mhm():
-    """Weights follow MultiHorizonMetric: sum(l*w) / n_timesteps."""
+    """Weights follow MultiHorizonMetric: sum(l*w) / sum(w)."""
     adapter = NNLossAdapter(nn.MSELoss())
     y_pred = torch.randn(4, 5, 1)
     target = torch.randn(4, 5)
@@ -254,7 +254,7 @@ def test_nn_loss_adapter_weighted_mean_matches_mhm():
 
     loss = adapter(y_pred, (target, weight))
     raw_loss = nn.MSELoss(reduction="none")(y_pred.squeeze(-1), target)
-    expected = (raw_loss * weight).sum() / raw_loss.numel()
+    expected = (raw_loss * weight).sum() / weight.sum()
     assert torch.allclose(loss, expected)
     assert nn.MSELoss().reduction == "mean"  # caller's loss untouched
 
