@@ -526,6 +526,7 @@ def test_model_forward_output(dataloaders_with_covariates, dataloaders_multi_tar
             loss=single_loss,
         )
         assert prediction.shape == expected_shape
+        assert torch.isfinite(prediction).all()
         assert torch.isfinite(model.loss(prediction, y_single))
 
     # MultiLoss requires a multi-target dataset; single-target raises AssertionError.
@@ -583,4 +584,5 @@ def test_model_forward_output(dataloaders_with_covariates, dataloaders_multi_tar
             assert (
                 pred_tensor.shape == expected_shape
             ), f"Target {idx}: expected {expected_shape}, got {pred_tensor.shape}"
+            assert torch.isfinite(pred_tensor).all()
         assert torch.isfinite(model_multi.loss(prediction_multi, y_multi))
