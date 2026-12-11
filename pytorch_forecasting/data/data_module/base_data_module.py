@@ -277,22 +277,22 @@ class BaseTimeSeriesDataModule(LightningDataModule):
         """
         data = self.time_series
         time = data._time
-        per_series = [self.series_times[s] for s in range(len(data))]
-        times = np.concatenate(per_series)
-        offsets = np.cumsum([0] + [len(t) for t in per_series])
+        times = self.series_times
 
         w = np.asarray(windows, dtype=np.int64).reshape(-1, 4)
-        pred_len = w[0, 3]
-        first = offsets[w[:, 0]] + w[:, 1] + w[:, 2]
-        rows = np.repeat(w[:, 0], pred_len)
+        rows = np.repeat(w[:, 0], w[:, 3])
 
         keys = [k if isinstance(k, tuple) else (k,) for k in data._group_ids]
         index = {
             col: np.asarray([k[i] for k in keys])[rows]
             for i, col in enumerate(data._group)
         }
-        index[time] = times[(first[:, None] + np.arange(pred_len)).reshape(-1)]
-        index[f"{time}_origin"] = np.repeat(times[first - 1], pred_len)
+        index[time] = np.concatenate(
+            [times[s][st + enc : st + enc + pred] for s, st, enc, pred in windows]
+        )
+        index[f"{time}_origin"] = np.repeat(
+            [times[s][st + enc - 1] for s, st, enc, _ in windows], w[:, 3]
+        )
         return index
 
     def window_targets(self, windows: list) -> torch.Tensor:
