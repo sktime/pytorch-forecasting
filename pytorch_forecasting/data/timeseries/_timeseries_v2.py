@@ -158,10 +158,11 @@ class TimeSeries(Dataset):
         ]
         if self._group:
             group_arg = self._group[0] if len(self._group) == 1 else self._group
-            self._groups = self.data.groupby(group_arg).groups
+            # positional row indices, so that frames with a non-unique index work
+            self._groups = self.data.groupby(group_arg).indices
             self._group_ids = list(self._groups.keys())
         else:
-            self._groups = {"_single_group": self.data.index}
+            self._groups = {"_single_group": np.arange(len(self.data))}
             self._group_ids = ["_single_group"]
         # create mapping from group id to index for efficient lookup
         self._group_to_idx = {gid: i for i, gid in enumerate(self._group_ids)}
@@ -325,7 +326,7 @@ class TimeSeries(Dataset):
 
         if _group:
             mask = _groups[group_id]
-            data = self.data.loc[mask]
+            data = self.data.iloc[mask]
         else:
             data = self.data
 
@@ -351,8 +352,8 @@ class TimeSeries(Dataset):
         if data_future is not None:
             if _group:
                 group_arg = _group[0] if len(_group) == 1 else _group
-                future_mask = self.data_future.groupby(group_arg).groups[group_id]
-                future_data = self.data_future.loc[future_mask]
+                future_mask = self.data_future.groupby(group_arg).indices[group_id]
+                future_data = self.data_future.iloc[future_mask]
             else:
                 future_data = self.data_future
 
