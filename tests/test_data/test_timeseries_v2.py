@@ -272,6 +272,105 @@ def test_future_data_with_weights(sample_data, future_data):
     assert len(result["weights"]) == len(result["t"])
 
 
+@pytest.mark.parametrize("future_has_weights", [False, True])
+def test_past_weights_copied_once(
+    sample_data, future_data, monkeypatch, future_has_weights
+):
+    """Copy the past weight column once when merging with future data."""
+    data = sample_data[sample_data["group_id"] == 1]
+    future = future_data[future_data["group_id"] == 1]
+    if not future_has_weights:
+        future = future.drop(columns=["weight"])
+    ts = TimeSeries(
+        data,
+        data_future=future,
+        time="timestamp",
+        target="target_value",
+        weight="weight",
+    )
+
+    to_numpy = pd.Series.to_numpy
+    past_copies = []
+
+    def record_to_numpy(series, *args, **kwargs):
+        if series.name == "weight" and len(series) == len(data) and kwargs.get("copy"):
+            past_copies.append(len(series))
+        return to_numpy(series, *args, **kwargs)
+
+    monkeypatch.setattr(pd.Series, "to_numpy", record_to_numpy)
+    result = ts[0]
+
+    assert past_copies == [len(data)]
+    assert result["weights"][: len(data)].tolist() == pytest.approx(
+        data["weight"].tolist()
+    )
+    if future_has_weights:
+        assert result["weights"][len(data) :].tolist() == pytest.approx(
+            future["weight"].tolist()
+        )
+    else:
+        assert torch.isnan(result["weights"][len(data) :]).all()
+
+
+def test_future_data_without_weight_column():
+    """Test weights when future data has no weight column.
+
+    Regression test: ``data_future`` may omit the weight column. Weights must
+    still be aligned with ``t``/``x``/``y`` over past + future time points,
+    with NaN for the future time points."""
+    data = pd.DataFrame(
+        {
+            "time_idx": [0, 1, 2, 3],
+            "w": [1.0, 2.0, 3.0, 4.0],
+            "promo": [0.0, 1.0, 0.0, 1.0],
+            "y": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
+    future = pd.DataFrame({"time_idx": [4, 5], "promo": [1.0, 0.0]})
+
+    ts = TimeSeries(
+        data,
+        data_future=future,
+        time="time_idx",
+        target="y",
+        weight="w",
+        known=["promo"],
+    )
+
+    result = ts[0]
+    assert "weights" in result
+    assert torch.is_tensor(result["weights"])
+    assert len(result["weights"]) == len(result["t"]) == 6
+    assert result["weights"].shape[0] == result["y"].shape[0]
+    assert result["weights"].shape[0] == result["x"].shape[0]
+    assert result["weights"][:4].tolist() == [1.0, 2.0, 3.0, 4.0]
+    assert torch.isnan(result["weights"][4:]).all()
+
+
+def test_future_data_without_weight_column_grouped(sample_data, future_data):
+    """Test weights alignment for grouped data when future data omits weights.
+
+    With groups, weights must cover past + future time points of the group,
+    with NaN at the future positions."""
+    future_no_weight = future_data.drop(columns=["weight"])
+
+    ts = TimeSeries(
+        data=sample_data,
+        data_future=future_no_weight,
+        time="timestamp",
+        target="target_value",
+        group=["group_id"],
+        weight="weight",
+    )
+
+    result = ts[0]  # Group 1: 5 past + 3 future time points
+    assert "weights" in result
+    assert torch.is_tensor(result["weights"])
+    assert len(result["weights"]) == len(result["t"]) == 8
+    assert not torch.isnan(result["weights"][:5]).any()
+    assert torch.isnan(result["weights"][5:]).all()
+
+
 def test_future_data_missing_columns(sample_data):
     """Test handling when future data is missing some columns.
 
