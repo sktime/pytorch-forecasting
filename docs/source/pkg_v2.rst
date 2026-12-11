@@ -106,6 +106,7 @@ See the detailed API documentation for the available V2 Package classes below:
    models.scinet._scinet_forecaster_v2.SCINetForecaster
    models.patch_tst._patch_tst_forecaster_v2.PatchTSTForecaster
    models.frets._frets_forecaster_v2.FreTSForecaster
+   models.multipatchformer._multipatchformer_forecaster_v2.MultiPatchFormerForecaster
    models.modern_tcn._modern_tcn_forecaster_v2.ModernTCNForecaster
    models.units._units_forecaster_v2.UniTSForecaster
    models.nhits._nhits_forecaster_v2.NHiTSForecaster
