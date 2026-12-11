@@ -295,6 +295,28 @@ class BaseTimeSeriesDataModule(LightningDataModule):
         index[f"{time}_origin"] = np.repeat(times[first - 1], pred_len)
         return index
 
+    def window_targets(self, windows: list) -> torch.Tensor:
+        """Raw target values of the forecast steps of ``windows``.
+
+        Parameters
+        ----------
+        windows : list of tuple
+            One entry per window, ``(series_idx, start_idx, enc_length,
+            pred_length)``.
+
+        Returns
+        -------
+        torch.Tensor
+            of shape ``(n_windows, pred_length, n_targets)``, not normalized.
+        """
+        raw = {s: self.time_series[s]["y"] for s in {w[0] for w in windows}}
+        return torch.stack(
+            [
+                torch.as_tensor(raw[s][st + enc : st + enc + pred])
+                for s, st, enc, pred in windows
+            ]
+        )
+
     @abstractmethod
     def _preprocess_data(self, series_idx) -> dict[str, Any]:
         """Preprocess one series into a cache dict.

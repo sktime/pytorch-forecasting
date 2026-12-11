@@ -528,7 +528,7 @@ class TimeSeries(Dataset):
         if t is None:
             t = np.arange(n_rows)
         else:
-            t = t.detach().cpu().numpy().reshape(-1)
+            t = np.asarray(t).reshape(-1)
 
         df = pd.DataFrame({**groups, time: t})
         for i, col in enumerate(target):

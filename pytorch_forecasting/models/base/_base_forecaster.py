@@ -275,7 +275,7 @@ class BaseForecaster(_BasePtObject_v2):
             extra.update({f"{c}_actual": y_true[:, i] for i, c in enumerate(names)})
 
         return TimeSeries.from_tensors(
-            {"y": _flatten(y), "t": torch.as_tensor(index[time])},
+            {"y": _flatten(y), "t": index[time]},
             time=time,
             metadata=metadata if label_targets else None,
             groups={g: index[g] for g in group},
@@ -422,7 +422,7 @@ class BaseForecaster(_BasePtObject_v2):
             windows = dm.predict_windows
             info = {k: v for k, v in predictions.items() if k != "prediction"}
             if "y" in info:
-                info["y"] = dm.inverse_transform_target(info["y"], windows)
+                info["y"] = dm.window_targets(windows)
             predictions = self._to_timeseries(
                 dm.inverse_transform_target(predictions["prediction"], windows),
                 index=dm.window_index(windows),
