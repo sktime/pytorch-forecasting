@@ -522,14 +522,13 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
 
         frames = [self._get_group_dataframe(w[0], pred_len) for w in windows]
         X = None if frames[0] is None else pd.concat(frames, ignore_index=True)
-        target_scale = self._target_normalizer.get_parameters(X)
 
         flat = torch.stack([t.reshape(n_windows * pred_len, -1) for t in targets], -1)
         if not is_multi:
             flat = flat.squeeze(-1)
         out = torch.stack(
             [
-                self._target_normalizer.inverse_transform(flat[:, k], target_scale)
+                self._target_normalizer.inverse_transform(flat[:, k], X)
                 for k in range(flat.shape[1])
             ],
             dim=1,
