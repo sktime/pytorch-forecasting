@@ -10,6 +10,7 @@ from sklearn.preprocessing import (
 import torch
 
 from pytorch_forecasting import GroupNormalizer, MultiNormalizer, NaNLabelEncoder
+from pytorch_forecasting.adapters import ScalerAdapter
 from pytorch_forecasting.data.data_module import EncoderDecoderTimeSeriesDataModule
 from pytorch_forecasting.data.encoders import EncoderNormalizer, TorchNormalizer
 from pytorch_forecasting.data.timeseries import TimeSeries
@@ -784,3 +785,107 @@ def test_data_less_module_becomes_usable_with_data():
     assert x["encoder_cont"].shape[0] == 4
     assert x["encoder_cont"].shape[1] == 10
     assert x["decoder_cont"].shape[1] == 5
+
+
+@pytest.mark.parametrize(
+    "normalizer", [TorchNormalizer, EncoderNormalizer, StandardScaler]
+)
+def test_scaler_adapter_inverse_transform_preserves_forecast_shape(normalizer):
+    values = torch.arange(12, dtype=torch.float32) + 10
+    adapter = ScalerAdapter(normalizer())
+    scaled = adapter.fit_transform(values).reshape(2, 2, 3)
+    restored = adapter.inverse_transform(scaled)
+    torch.testing.assert_close(restored, values.reshape_as(scaled))
+
+
+def test_scaler_adapter_inverse_transform_accepts_empty_forecasts():
+    adapter = ScalerAdapter(StandardScaler()).fit(torch.arange(4, dtype=torch.float32))
+    predictions = torch.empty(0, 2, 3)
+    torch.testing.assert_close(adapter.inverse_transform(predictions), predictions)
+
+
+def test_scaler_adapter_inverse_transform_preserves_encoded_labels():
+    adapter = ScalerAdapter(NaNLabelEncoder())
+    encoded = adapter.fit_transform(pd.Series(["up", "down", "up"]))
+    torch.testing.assert_close(adapter.inverse_transform(encoded), encoded)
+
+
+def test_scaler_adapter_inverse_transform_requires_groups_per_sample():
+    adapter = ScalerAdapter(GroupNormalizer(groups=["group"]))
+    groups = pd.DataFrame({"group": ["a"]})
+
+    with pytest.raises(ValueError, match="one row of group columns"):
+        adapter.inverse_transform(torch.zeros(2, 3), groups)
+
+
+def test_scaler_adapter_inverse_transform_requires_one_column_per_target():
+    adapter = ScalerAdapter(MultiNormalizer([TorchNormalizer(), TorchNormalizer()]))
+
+    with pytest.raises(ValueError, match="last axis must match"):
+        adapter.inverse_transform(torch.zeros(2, 3))
+
+
+@pytest.mark.parametrize("scale_by_group", [False, True])
+def test_inverse_transform_grouped_multi_target_quantiles(scale_by_group):
+    frame = pd.DataFrame(
+        {
+            "group": np.repeat(["a", "b", "c"], 8),
+            "time": np.tile(np.arange(8), 3),
+            "first": np.arange(24, dtype=float),
+            "second": np.arange(24, dtype=float) * 5 + 40,
+        }
+    )
+    data = TimeSeries(frame, time="time", target=["first", "second"], group=["group"])
+    dm = EncoderDecoderTimeSeriesDataModule(
+        time_series=data,
+        max_encoder_length=4,
+        max_prediction_length=2,
+        train_val_test_split=(2 / 3, 1 / 3, 0),
+        target_normalizer=MultiNormalizer(
+            [
+                GroupNormalizer(groups=["group"], scale_by_group=scale_by_group),
+                TorchNormalizer(),
+            ]
+        ),
+    )
+    dm.setup("fit")
+    dm.setup("predict")
+    dataset = dm.predict_dataset
+    # Reorder the windows and include a group that was not seen during fitting.
+    order = [6, 0, 3, 7]
+    x, y = dm.collate_fn([dataset[i] for i in order])
+    normalized = torch.stack(y, dim=2).unsqueeze(-1).expand(-1, -1, -1, 3)
+    restored = dm.inverse_transform_predictions(normalized, x)
+    expected = torch.stack(
+        [
+            data[group]["y"][start + encoder : start + encoder + horizon]
+            for group, start, encoder, horizon in (dataset.windows[i] for i in order)
+        ]
+    ).float()
+    torch.testing.assert_close(restored, expected.unsqueeze(-1).expand_as(restored))
+
+
+def test_load_state_before_attaching_data_preserves_target_schema():
+    frame = pd.DataFrame({"time": np.arange(8), "first": 10.0, "second": 100.0})
+    data = TimeSeries(frame, time="time", target=["first", "second"])
+    config = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=4,
+        max_prediction_length=2,
+        train_val_test_split=(1, 0, 0),
+        target_normalizer=[TorchNormalizer(), TorchNormalizer()],
+    )
+    fitted = config.with_data(data)
+    fitted.setup("fit")
+
+    config.load_state(fitted.get_state())
+    config.load_state({})
+    swapped = TimeSeries(frame, time="time", target=["second", "first"])
+    with pytest.raises(ValueError, match="same schema"):
+        config.with_data(swapped)
+    assert config.get_state()["schema"] == data.get_metadata()
+
+    attached = config.with_data(data)
+    predictions = torch.zeros(1, 1, 2)
+    inputs = {"groups": torch.tensor([[0]])}
+    restored = attached.inverse_transform_predictions(predictions, inputs)
+    torch.testing.assert_close(restored, torch.tensor([[[10.0, 100.0]]]))

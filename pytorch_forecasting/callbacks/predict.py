@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Any, Optional
 from warnings import warn
 
@@ -24,6 +25,8 @@ class PredictCallback(BasePredictionWriter):
         The prediction mode ("prediction", "quantiles", or "raw").
     return_info : list[str], optional
         Additional information to return.
+    prediction_transform : callable, optional
+        Transform point or quantile predictions using the corresponding batch inputs.
     **kwargs :
         Additional keyword arguments for `to_prediction` or `to_quantiles`.
     """
@@ -33,11 +36,13 @@ class PredictCallback(BasePredictionWriter):
         mode: str = "prediction",
         return_info: list[str] | None = None,
         mode_kwargs: dict[str, Any] = None,
+        prediction_transform: Callable | None = None,
     ):
         super().__init__(write_interval="epoch")
         self.mode = mode
         self.return_info = return_info or []
         self.mode_kwargs = mode_kwargs or {}
+        self.prediction_transform = prediction_transform
         self._reset_data()
 
     def _reset_data(self, result: bool = True):
@@ -68,7 +73,12 @@ class PredictCallback(BasePredictionWriter):
         else:
             raise ValueError(f"Invalid prediction mode: {self.mode}")
 
-        self.predictions.append(move_to_device(detach(processed_output), "cpu"))
+        prediction = move_to_device(detach(processed_output), "cpu")
+        if self.mode != "raw" and self.prediction_transform is not None:
+            if isinstance(prediction, (list, tuple)):
+                prediction = torch.stack(prediction, dim=2)
+            prediction = self.prediction_transform(prediction, x)
+        self.predictions.append(prediction)
 
         # Only pay the detach+copy cost for keys that are derived from x
         needs_x = any(k in ("x", "index", "decoder_lengths") for k in self.return_info)

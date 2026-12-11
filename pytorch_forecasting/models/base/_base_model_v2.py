@@ -5,6 +5,7 @@
 ########################################################################################
 
 
+from collections.abc import Callable
 from typing import Any, Optional, Union
 from warnings import warn
 
@@ -130,6 +131,8 @@ class BaseModel(LightningModule):
         return_info: list[str] | None = None,
         mode_kwargs: dict[str, Any] = None,
         trainer: Trainer | None = None,
+        *,
+        prediction_transform: Callable | None = None,
     ) -> dict[str, torch.Tensor]:
         """
         Generate predictions for new data using the `lightning.Trainer`.
@@ -146,6 +149,8 @@ class BaseModel(LightningModule):
             Additional arguments for `to_prediction`/`to_quantiles`.
         trainer : lightning.Trainer, optional
             Trainer to predict with. Defaults to ``Trainer()``.
+        prediction_transform : callable, optional
+            Transform point or quantile predictions using their batch inputs.
 
         Returns
         -------
@@ -154,12 +159,17 @@ class BaseModel(LightningModule):
         """
         trainer = trainer or Trainer()
         predict_callback = PredictCallback(
-            mode=mode, return_info=return_info, mode_kwargs=mode_kwargs
+            mode=mode,
+            return_info=return_info,
+            mode_kwargs=mode_kwargs,
+            prediction_transform=prediction_transform,
         )
 
         trainer.callbacks.append(predict_callback)
-        trainer.predict(self, dataloaders=dataloader)
-        trainer.callbacks.remove(predict_callback)
+        try:
+            trainer.predict(self, dataloaders=dataloader)
+        finally:
+            trainer.callbacks.remove(predict_callback)
 
         return predict_callback.result
 
