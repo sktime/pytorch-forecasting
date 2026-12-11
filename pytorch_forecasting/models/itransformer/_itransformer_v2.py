@@ -9,7 +9,7 @@ iTransformer model for PyTorch Forecasting.
 # It is an unstable API and subject to change.  #
 #################################################
 
-from typing import Any
+from typing import Any, cast
 
 import torch
 import torch.nn as nn
@@ -22,7 +22,7 @@ from pytorch_forecasting.layers import (
     iTransformerEncoder,
     iTransformerEncoderLayer,
 )
-from pytorch_forecasting.metrics import QuantileLoss
+from pytorch_forecasting.metrics import Metric, QuantileLoss
 from pytorch_forecasting.models.base._tslib_base_model_v2 import TslibBaseModel
 
 
@@ -36,7 +36,7 @@ class iTransformer(TslibBaseModel):
 
     Parameters
     ----------
-    loss : nn.Module
+    loss : Metric
         Loss function for training step.
     hidden_size : int, default=512
         Dimension of the model embeddings (``d_model`` in the paper).
@@ -90,7 +90,7 @@ class iTransformer(TslibBaseModel):
 
     def __init__(
         self,
-        loss: nn.Module,
+        loss: Metric,
         hidden_size: int = 512,
         n_heads: int = 8,
         e_layers: int = 2,
@@ -121,6 +121,7 @@ class iTransformer(TslibBaseModel):
             lr_scheduler=lr_scheduler,
             lr_scheduler_params=lr_scheduler_params,
             metadata=metadata,
+            **kwargs,
         )
 
         self.hidden_size = hidden_size
@@ -139,13 +140,18 @@ class iTransformer(TslibBaseModel):
 
     def _init_network(self):
         """Initialise the iTransformer network layer components."""
-        self.n_quantiles = None
-        if isinstance(self._loss, QuantileLoss):
-            self.n_quantiles = len(self._loss.quantiles)
+        active_loss = getattr(self, "_loss", self.loss)
+        self.n_quantiles = (
+            len(active_loss.quantiles)
+            if isinstance(active_loss, QuantileLoss)
+            else None
+        )
 
-        output_dim = self.prediction_length
-        if self.n_quantiles is not None:
-            output_dim = self.prediction_length * self.n_quantiles
+        output_dim = (
+            self.prediction_length * self.n_quantiles
+            if self.n_quantiles is not None
+            else self.prediction_length
+        )
 
         self.enc_embedding = DataEmbedding_inverted(
             c_in=self.context_length,
@@ -181,30 +187,24 @@ class iTransformer(TslibBaseModel):
 
     def _prepare_input_data(self, x: dict[str, torch.Tensor]):
         """Prepare input data and target indices for model input."""
-        available_features = []
-        target_indices = []
+        available_features: list[torch.Tensor] = []
         current_idx = 0
 
         if "history_cont" in x and x["history_cont"].size(-1) > 0:
             available_features.append(x["history_cont"])
             current_idx += x["history_cont"].size(-1)
 
-        if "history_target" in x and x["history_target"].size(-1) > 0:
-            n_targets = x["history_target"].size(-1)
-            target_indices = list(range(current_idx, current_idx + n_targets))
-            available_features.append(x["history_target"])
-
-        if not available_features:
-            raise ValueError("No valid input features found in the input dictionary.")
+        history_target = x["history_target"]
+        n_targets = history_target.size(-1)
+        target_indices = torch.arange(
+            current_idx,
+            current_idx + n_targets,
+            dtype=torch.long,
+            device=history_target.device,
+        )
+        available_features.append(history_target)
 
         input_data = torch.cat(available_features, dim=-1)
-
-        target_indices = (
-            torch.tensor(target_indices, dtype=torch.long, device=input_data.device)
-            if target_indices
-            else None
-        )
-
         return input_data, target_indices
 
     def _reshape_output(self, output: torch.Tensor) -> torch.Tensor:
@@ -216,10 +216,9 @@ class iTransformer(TslibBaseModel):
             ).permute(0, 2, 1, 3)
             if n_targets == 1:
                 output = output.squeeze(2)
-        else:
-            output = output.permute(0, 2, 1)  # (batch, pred_len, target_dim)
+            return output
 
-        return output
+        return output.permute(0, 2, 1)
 
     def forward(self, x: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """
@@ -238,6 +237,8 @@ class iTransformer(TslibBaseModel):
         x_enc, target_indices = self._prepare_input_data(x)
         _, _, n_vars = x_enc.shape
 
+        means = None
+        stdev = None
         if self.use_norm:
             means = x_enc.mean(1, keepdim=True).detach()
             x_enc = x_enc - means
@@ -249,28 +250,23 @@ class iTransformer(TslibBaseModel):
         enc_out = self.enc_embedding(x_enc, None)
         enc_out, _ = self.encoder(enc_out, attn_mask=None)
 
-        # (B, N, output_dim)
         dec_out = self.projection(enc_out)[:, :n_vars, :]
+        dec_out = dec_out[:, target_indices, :]
 
-        if target_indices is not None:
-            dec_out = dec_out[:, target_indices, :]
-
-        if self.use_norm:
-            target_stdev = (
-                stdev[:, 0, target_indices]
-                if target_indices is not None
-                else stdev[:, 0, :]
-            ).unsqueeze(-1)
-            target_means = (
-                means[:, 0, target_indices]
-                if target_indices is not None
-                else means[:, 0, :]
-            ).unsqueeze(-1)
+        if self.use_norm and means is not None and stdev is not None:
+            target_stdev = stdev[:, 0, target_indices].unsqueeze(-1)
+            target_means = means[:, 0, target_indices].unsqueeze(-1)
             dec_out = dec_out * target_stdev + target_means
 
         prediction = self._reshape_output(dec_out)
 
-        if "target_scale" in x and hasattr(self, "transform_output"):
-            prediction = self.transform_output(prediction, x["target_scale"])
+        target_scale = x.get("target_scale")
+        if isinstance(target_scale, dict) and hasattr(self, "transform_output"):
+            transformed = self.transform_output(
+                prediction,
+                cast(dict[str, torch.Tensor], target_scale),
+            )
+            if isinstance(transformed, torch.Tensor):
+                prediction = transformed
 
         return {"prediction": prediction}

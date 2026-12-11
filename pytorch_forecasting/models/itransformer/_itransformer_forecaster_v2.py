@@ -33,8 +33,10 @@ class iTransformerForecaster(BaseForecaster):
         Activation function (``"relu"`` or ``"gelu"``).
     use_norm : bool, default=True
         Whether to apply non-stationary normalization.
+    use_efficient_attention : bool, default=False
+        Whether to use efficient attention if supported by the model.
     loss : nn.Module, optional
-        Loss function for training step. Defaults to ``MAE()``.
+        Loss function for training step. Defaults to ``MAE()`` when ``None``.
     logging_metrics : list[nn.Module] | None, default=None
         List of metrics to log during training, validation, and testing.
     optimizer : Optimizer | str | None, default="adam"
@@ -106,7 +108,9 @@ class iTransformerForecaster(BaseForecaster):
         self.datamodule = datamodule
         self.ckpt_path = ckpt_path
         super().__init__(
-            trainer=self.trainer, datamodule=self.datamodule, ckpt_path=self.ckpt_path
+            trainer=self.trainer,
+            datamodule=self.datamodule,
+            ckpt_path=self.ckpt_path,
         )
 
     @classmethod
@@ -138,6 +142,7 @@ class iTransformerForecaster(BaseForecaster):
             factor=self.factor,
             activation=self.activation,
             use_norm=self.use_norm,
+            use_efficient_attention=self.use_efficient_attention,
             loss=MAE() if self.loss is None else self.loss,
             logging_metrics=self.logging_metrics,
             optimizer=self.optimizer,
@@ -149,8 +154,6 @@ class iTransformerForecaster(BaseForecaster):
     @classmethod
     def get_test_train_params(cls):
         """Return testing parameter settings for the trainer."""
-        import torch.nn as nn
-
         from pytorch_forecasting.metrics import SMAPE
 
         params = [
