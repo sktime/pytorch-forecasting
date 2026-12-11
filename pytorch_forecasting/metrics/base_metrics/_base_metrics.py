@@ -920,18 +920,29 @@ class MultiHorizonMetric(Metric):
         weight: torch.Tensor | None,
     ) -> torch.Tensor:
         """Compute total valid weight for a batch, matching ``mask_losses`` scaling."""
+        # Promote to accumulator dtype so float16/bfloat16 counts (>= 65520)
+        # do not overflow the denominator to inf.
+        acc_dtype = torch.promote_types(losses.dtype, self.weights.dtype)
+        lengths_acc = lengths.to(dtype=acc_dtype, device=losses.device)
         if weight is None:
-            return lengths.sum().to(dtype=losses.dtype, device=losses.device)
+            return lengths_acc.sum()
         if losses.ndim == 0:
-            return weight.sum().to(
-                dtype=losses.dtype, device=losses.device
-            ) * lengths.sum().to(dtype=losses.dtype, device=losses.device)
+            return (
+                weight.sum().to(dtype=acc_dtype, device=losses.device)
+                * lengths_acc.sum()
+            )
         # Broadcast, mask padded timesteps, and divide by trailing dim_normalizer
         # identically to `mask_losses` so numerator and denominator stay aligned.
         expanded_weight = (
-            unsqueeze_like(weight, losses).expand_as(losses).to(dtype=losses.dtype)
+            unsqueeze_like(weight, losses).expand_as(losses).to(dtype=acc_dtype)
         )
-        return self.mask_losses(expanded_weight, lengths).sum()
+        masked_weight = self.mask_losses(expanded_weight, lengths)
+        if losses.ndim >= 2 and losses.size(1) == 1:
+            # Sequence-level losses (e.g. MQF2DistributionLoss) have shape (B, 1)
+            # while the unweighted denominator sums `lengths` across horizon steps.
+            sample_weights = masked_weight.sum(dim=tuple(range(1, masked_weight.ndim)))
+            return (sample_weights * lengths_acc).sum()
+        return masked_weight.sum()
 
     def _update_losses_and_lengths(
         self,
@@ -1020,14 +1031,21 @@ class MultiHorizonMetric(Metric):
         """  # noqa: E501
         if reduction is None:
             reduction = self.reduction
-        denominator = lengths if weights is None else weights
         if reduction == "none":
             return losses  # return immediately, no checks
+        denominator = (lengths if weights is None else weights).sum()
+        if (
+            reduction in ("mean", "sqrt-mean")
+            and weights is not None
+            and denominator == 0
+        ):
+            # Return a finite differentiable zero for all-masked weight batches
+            # while preserving NaN/Inf propagation from upstream losses.
+            loss = losses.sum() * 0.0
         elif reduction == "mean":
-            loss = losses.sum() / denominator.sum()
+            loss = losses.sum() / denominator
         elif reduction == "sqrt-mean":
-            loss = losses.sum() / denominator.sum()
-            loss = loss.sqrt()
+            loss = (losses.sum() / denominator).sqrt()
         else:
             raise ValueError(f"reduction {reduction} unknown")
         assert not torch.isnan(loss), (

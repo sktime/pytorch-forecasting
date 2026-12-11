@@ -676,9 +676,10 @@ def test_multihorizon_weighted_mean_invariants(metric_factory, extra_dim):
 
     # 2. Sample-level (B,) 0/1 masking matches unweighted metric on active rows.
     sample_mask = torch.tensor([1.0, 0.0, 1.0])
+    active_rows = torch.tensor([0, 2])
     torch.testing.assert_close(
         metric(y_pred, (y, sample_mask)),
-        metric(y_pred[[0, 2]], y[[0, 2]]),
+        metric(y_pred[active_rows], y[active_rows]),
     )
 
     # 3. Step-level (B, T) 0/1 masking matches unweighted metric on active steps.
@@ -768,17 +769,72 @@ def test_multihorizon_weighted_multibatch_state_and_gradients():
     torch.testing.assert_close(y_pred_grad.grad, torch.tensor([[1.0, 0.0]]))
 
 
-def test_multihorizon_weighted_none_reduction_and_zero_weight_guard():
-    """Verify reduction='none' and zero-weight assertion behavior."""
-    y_pred = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+@pytest.mark.parametrize("reduction", ["mean", "sqrt-mean"])
+def test_multihorizon_weighted_none_reduction_and_zero_weight(reduction):
+    """Verify reduction='none', differentiable zero-weight handling, and NaN guard."""
+    y_pred = torch.tensor([[1.0, 2.0], [3.0, 4.0]], requires_grad=True)
     y = torch.zeros(2, 2)
     w = torch.tensor([1.0, 0.5])
 
     res_none = MAE(reduction="none")(y_pred, (y, w))
     torch.testing.assert_close(res_none, torch.tensor([[1.0, 2.0], [1.5, 2.0]]))
 
+    zero_loss = MAE(reduction=reduction)(y_pred, (y, torch.zeros(2, 2)))
+    torch.testing.assert_close(zero_loss, torch.tensor(0.0))
+    assert zero_loss.requires_grad
+    zero_loss.backward()
+    torch.testing.assert_close(y_pred.grad, torch.zeros_like(y_pred))
+
+    metric = MAE(reduction=reduction)
     with pytest.raises(AssertionError, match="Loss should not be nan"):
-        MAE()(y_pred, (y, torch.zeros(2, 2)))
+        metric.reduce_loss(
+            torch.tensor(float("nan")),
+            lengths=torch.tensor([2]),
+            weights=torch.tensor(0.0),
+        )
+
+
+def test_multihorizon_float16_large_count_denominator():
+    """Ensure float16 batches with >=65536 elements do not overflow denominator."""
+    y_pred_fp16 = torch.full((1024, 64), 0.125, dtype=torch.float16)
+    y_fp16 = torch.zeros((1024, 64), dtype=torch.float16)
+
+    for weight in (
+        None,
+        torch.ones((1024, 64), dtype=torch.float16),
+        torch.tensor(1.0, dtype=torch.float16),
+    ):
+        target = y_fp16 if weight is None else (y_fp16, weight)
+        pred = y_pred_fp16.detach().clone().requires_grad_(True)
+        loss = MAE()(pred, target)
+        assert torch.isfinite(loss)
+        torch.testing.assert_close(loss, torch.tensor(0.125))
+        loss.backward()
+        assert torch.isfinite(pred.grad).all()
+        assert pred.grad.abs().sum() > 0
+
+
+def test_multihorizon_sequence_level_loss_unit_weight_invariance():
+    """Verify sequence-level (B, 1) losses match unweighted under unit weights."""
+
+    class _SequenceLevelMetric(MAE):
+        def loss(self, y_pred, target):
+            return super().loss(y_pred, target).sum(dim=-1, keepdim=True)
+
+    torch.manual_seed(42)
+    y_pred = torch.randn(3, 4)
+    y = torch.randn(3, 4)
+
+    metric = _SequenceLevelMetric()
+    unweighted = metric(y_pred, y)
+    torch.testing.assert_close(metric(y_pred, (y, torch.ones(3))), unweighted)
+    torch.testing.assert_close(metric(y_pred, (y, torch.full((3,), 2.5))), unweighted)
+
+    active_rows = torch.tensor([0, 2])
+    torch.testing.assert_close(
+        metric(y_pred, (y, torch.tensor([1.0, 0.0, 1.0]))),
+        metric(y_pred[active_rows], y[active_rows]),
+    )
 
 
 def test_mase_weighted_mean():
