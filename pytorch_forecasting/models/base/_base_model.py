@@ -1988,15 +1988,14 @@ class BaseModelWithCovariates(BaseModel):
         # embeddings
         embedding_labels = {
             name: encoder.classes_
-            for name, encoder in dataset._categorical_encoders.items()
+            for name, encoder in dataset._categorical_feature_encoders.items()
             if name in dataset.categoricals
         }
         embedding_paddings = dataset.dropout_categoricals
         # determine embedding sizes based on heuristic
         embedding_sizes = {
-            name: (len(encoder.classes_), get_embedding_size(len(encoder.classes_)))
-            for name, encoder in dataset._categorical_encoders.items()
-            if name in dataset.categoricals
+            name: (len(labels), get_embedding_size(len(labels)))
+            for name, labels in embedding_labels.items()
         }
         embedding_sizes.update(kwargs.get("embedding_sizes", {}))
         kwargs.setdefault("embedding_sizes", embedding_sizes)
