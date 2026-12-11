@@ -516,16 +516,13 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
         if self._target_normalizer is None or not self._target_normalizer_fitted:
             return y
 
-        is_multi = isinstance(y, (list, tuple))
-        targets = list(y) if is_multi else [y]
+        targets = list(y) if isinstance(y, (list, tuple)) else [y]
         n_windows, pred_len = targets[0].shape[:2]
 
         frames = [self._get_group_dataframe(w[0], pred_len) for w in windows]
         X = None if frames[0] is None else pd.concat(frames, ignore_index=True)
 
         flat = torch.stack([t.reshape(n_windows * pred_len, -1) for t in targets], -1)
-        if not is_multi:
-            flat = flat.squeeze(-1)
         out = torch.stack(
             [
                 self._target_normalizer.inverse_transform(flat[:, k], X)
@@ -533,9 +530,8 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
             ],
             dim=1,
         )
-        if is_multi:
-            return [out[..., i].reshape(t.shape) for i, t in enumerate(targets)]
-        return out.reshape(targets[0].shape)
+        restored = [out[..., i].reshape(t.shape) for i, t in enumerate(targets)]
+        return restored if isinstance(y, (list, tuple)) else restored[0]
 
     def _normalize_features(
         self, continuous: torch.Tensor, series_idx: int
