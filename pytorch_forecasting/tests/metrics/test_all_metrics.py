@@ -5,12 +5,12 @@ from skbase.utils.dependencies import _check_soft_dependencies
 import torch
 from torch.nn.utils import rnn
 
-from pytorch_forecasting.metrics.tests._config import (
-    EXCLUDE_METRICS,
-    EXCLUDED_TESTS,
-)
 from pytorch_forecasting.tests._base._fixture_generator import (
     BaseFixtureGenerator,
+)
+from pytorch_forecasting.tests.metrics._config import (
+    EXCLUDE_METRICS,
+    EXCLUDED_TESTS,
 )
 from pytorch_forecasting.utils import unpack_sequence
 
