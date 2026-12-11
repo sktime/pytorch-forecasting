@@ -103,9 +103,10 @@ class BaseModel(LightningModule):
         )
 
     @classproperty
-    def pkg(cls):
-        """Package class for the model."""
-        return cls._pkg()
+    def forecaster(self):
+        """Forecaster class for the model."""
+        # classproperty passes owner cls as first arg; named self for CodeQL.
+        return self._forecaster()
 
     def forward(self, x: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """
