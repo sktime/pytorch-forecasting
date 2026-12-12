@@ -9,8 +9,12 @@ import torch
 
 from pytorch_forecasting.data import TimeSeries
 from pytorch_forecasting.data.data_module import TslibDataModule
+from pytorch_forecasting.layers import FullAttention
 from pytorch_forecasting.metrics import MAE, SMAPE, QuantileLoss
-from pytorch_forecasting.models.multipatchformer import MultiPatchFormer
+from pytorch_forecasting.models.multipatchformer import (
+    MultiPatchFormer,
+    MultiPatchFormerForecaster,
+)
 
 
 def _make_datamodule(
@@ -186,9 +190,95 @@ def test_multipatchformer_forward_with_target_scale(sample_dataset):
     prediction = model(batch)["prediction"]
 
     assert torch.equal(
-        captured["target_scale"]["scale"], batch["target_scale"]["scale"]
+        captured["target_scale"]["scale"], batch["target_scale"]["scale"].unsqueeze(1)
     )
     assert torch.allclose(prediction, captured["prediction"] + 1)
+
+
+@pytest.mark.parametrize("quantiles", [None, [0.1, 0.5, 0.9]])
+def test_multipatchformer_unmocked_target_scale(quantiles):
+    """Transform per-sample target scales for point and quantile predictions."""
+    prediction_length = 5
+    dm = _make_datamodule(
+        context_length=96,
+        prediction_length=prediction_length,
+        batch_size=3,
+    )
+    batch = next(iter(dm.train_dataloader()))[0]
+    loss = MAE() if quantiles is None else QuantileLoss(quantiles=quantiles)
+    model = MultiPatchFormer(
+        loss=loss,
+        d_model=16,
+        n_heads=2,
+        e_layers=1,
+        d_ff=32,
+        dropout=0.0,
+        metadata=dm.metadata,
+    )
+    model.eval()
+
+    with torch.no_grad():
+        unscaled = model(batch)["prediction"]
+        scale = torch.tensor([[2.0], [3.0], [4.0]])
+        center = torch.tensor([[1.0], [2.0], [3.0]])
+        batch["target_scale"] = {"scale": scale, "center": center}
+        scaled = model(batch)["prediction"]
+
+    expected = unscaled * scale.unsqueeze(1) + center.unsqueeze(1)
+    assert unscaled.shape[0] != unscaled.shape[1]
+    assert torch.allclose(scaled, expected)
+
+
+def test_multipatchformer_default_datamodule_context_length():
+    """Use a model-valid context while respecting explicit and saved configs."""
+    data = MultiPatchFormerForecaster.get_test_dataset_from()["train"]
+
+    default_forecaster = MultiPatchFormerForecaster()
+    assert default_forecaster._build_datamodule(data).context_length == 96
+
+    explicit_datamodule = TslibDataModule(context_length=68)
+    explicit_forecaster = MultiPatchFormerForecaster(datamodule=explicit_datamodule)
+    assert explicit_forecaster._build_datamodule(data).context_length == 68
+
+    loaded_forecaster = MultiPatchFormerForecaster()
+    loaded_forecaster._loaded_datamodule_cfg = {
+        "context_length": 74,
+        "prediction_length": 5,
+    }
+    assert loaded_forecaster._build_datamodule(data).context_length == 74
+
+
+def test_multipatchformer_rejects_multi_target_point_loss():
+    """Reject multi-target point-loss configs that the training path cannot consume."""
+    metadata = {
+        "context_length": 96,
+        "prediction_length": 8,
+        "n_features": {"continuous": 0, "categorical": 0, "target": 2},
+    }
+    with pytest.raises(ValueError, match="Multi-target point losses are not supported"):
+        MultiPatchFormer(
+            loss=MAE(),
+            d_model=16,
+            n_heads=2,
+            metadata=metadata,
+        )
+
+
+def test_full_attention_preserves_causal_mask():
+    """Masked future values must not affect earlier attention outputs."""
+    attention = FullAttention(
+        mask_flag=True,
+        attention_dropout=0.0,
+        output_attention=True,
+    )
+    queries = torch.ones(1, 3, 1, 1)
+    keys = torch.ones(1, 3, 1, 1)
+    values = torch.tensor([1.0, 2.0, 4.0]).reshape(1, 3, 1, 1)
+
+    output, weights = attention(queries, keys, values, attn_mask=None)
+
+    assert output[0, 0, 0, 0] == 1.0
+    assert torch.equal(weights[0, 0, 0], torch.tensor([1.0, 0.0, 0.0]))
 
 
 @pytest.mark.parametrize("use_norm", [True, False])

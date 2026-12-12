@@ -291,6 +291,11 @@ class MultiPatchFormer(TslibBaseModel):
 
     def _init_network(self):
         """Initialise the MultiPatchFormer network layers."""
+        if self.target_dim > 1 and not isinstance(self._loss, QuantileLoss):
+            raise ValueError(
+                "Multi-target point losses are not supported by MultiPatchFormer."
+            )
+
         self.patch_num1 = self._validate_hyperparameters()
 
         self.enc_in = self.cont_dim + self.target_dim
@@ -541,6 +546,26 @@ class MultiPatchFormer(TslibBaseModel):
             )
 
         if "target_scale" in x and hasattr(self, "transform_output"):
-            prediction = self.transform_output(prediction, x["target_scale"])
+            target_scale = x["target_scale"]
+            if (
+                "scale" in target_scale
+                and "center" in target_scale
+                and target_scale["scale"].ndim == 2
+                and target_scale["scale"].shape[0] == batch_size
+            ):
+                scale = target_scale["scale"].unsqueeze(1)
+                center = target_scale["center"].unsqueeze(1)
+                if scale.shape[-1] == 1 and self.target_dim > 1:
+                    scale = scale.expand(-1, -1, self.target_dim)
+                    center = center.expand(-1, -1, self.target_dim)
+                if self.n_quantiles is not None:
+                    scale = scale.repeat_interleave(self.n_quantiles, dim=-1)
+                    center = center.repeat_interleave(self.n_quantiles, dim=-1)
+                target_scale = {
+                    **target_scale,
+                    "scale": scale,
+                    "center": center,
+                }
+            prediction = self.transform_output(prediction, target_scale)
 
         return {"prediction": prediction}

@@ -6,11 +6,13 @@ from pathlib import Path
 from typing import Any
 
 from lightning.pytorch import Trainer
+from lightning.pytorch.core.datamodule import LightningDataModule
 import numpy as np
 import pandas as pd
 from torch import nn
 from torch.optim import Optimizer
 
+from pytorch_forecasting.data import TimeSeries
 from pytorch_forecasting.models.base._base_forecaster import BaseForecaster
 
 
@@ -51,7 +53,9 @@ class MultiPatchFormerForecaster(BaseForecaster):
         See :class:`~pytorch_forecasting.models.base.BaseForecaster`.
     datamodule : TslibDataModule, optional
         Configured, data-less datamodule. See
-        :class:`~pytorch_forecasting.models.base.BaseForecaster`.
+        :class:`~pytorch_forecasting.models.base.BaseForecaster`. If omitted,
+        the forecaster uses a default ``context_length`` of 96, valid for
+        MultiPatchFormer's patch alignment.
     ckpt_path : str or Path, optional
         See :class:`~pytorch_forecasting.models.base.BaseForecaster`.
     """
@@ -66,8 +70,8 @@ class MultiPatchFormerForecaster(BaseForecaster):
         "capability:pred_int": True,
         "capability:flexible_history_length": False,
         "capability:cold_start": False,
-        # test_minimal_vignette uses a 40-step series and default context_length=30,
-        # below MultiPatchFormer's minimum valid context_length of 62.
+        # test_minimal_vignette uses a 40-step series, shorter than this model's
+        # default context_length and minimum valid context_length of 62.
         "tests:skip_by_name": ["test_minimal_vignette"],
     }
 
@@ -125,6 +129,14 @@ class MultiPatchFormerForecaster(BaseForecaster):
         from pytorch_forecasting.data.data_module import TslibDataModule
 
         return TslibDataModule
+
+    def _build_datamodule(self, data: TimeSeries) -> LightningDataModule:
+        """Attach data, using a MultiPatchFormer-compatible context by default."""
+        if self.datamodule is not None or self._loaded_datamodule_cfg:
+            return super()._build_datamodule(data)
+
+        dm = self.get_datamodule_cls()(context_length=96)
+        return dm.with_data(data)
 
     def get_model_params(self) -> dict[str, Any]:
         """Kwargs for ``get_cls()``, with ``None`` sentinels resolved."""
