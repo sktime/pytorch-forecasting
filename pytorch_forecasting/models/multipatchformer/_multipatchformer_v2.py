@@ -555,9 +555,6 @@ class MultiPatchFormer(TslibBaseModel):
             ):
                 scale = target_scale["scale"].unsqueeze(1)
                 center = target_scale["center"].unsqueeze(1)
-                if scale.shape[-1] == 1 and self.target_dim > 1:
-                    scale = scale.expand(-1, -1, self.target_dim)
-                    center = center.expand(-1, -1, self.target_dim)
                 if self.n_quantiles is not None:
                     scale = scale.repeat_interleave(self.n_quantiles, dim=-1)
                     center = center.repeat_interleave(self.n_quantiles, dim=-1)

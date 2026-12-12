@@ -328,6 +328,41 @@ def test_multipatchformer_n_heads_divisibility_error(sample_dataset):
         )
 
 
+@pytest.mark.parametrize("e_layers", [0, -1])
+def test_multipatchformer_invalid_e_layers_error(e_layers):
+    """Test ValueError for e_layers values below one."""
+    metadata = {
+        "context_length": 96,
+        "prediction_length": 24,
+        "n_features": {"continuous": 2, "categorical": 0, "target": 1},
+    }
+    with pytest.raises(ValueError, match="must be at least 1"):
+        MultiPatchFormer(
+            loss=MAE(),
+            d_model=16,
+            n_heads=2,
+            e_layers=e_layers,
+            metadata=metadata,
+        )
+
+
+@pytest.mark.parametrize("prediction_length", [0, -3])
+def test_multipatchformer_invalid_prediction_length_error(prediction_length):
+    """Test ValueError for non-positive prediction_length values."""
+    metadata = {
+        "context_length": 96,
+        "prediction_length": prediction_length,
+        "n_features": {"continuous": 2, "categorical": 0, "target": 1},
+    }
+    with pytest.raises(ValueError, match="must be positive"):
+        MultiPatchFormer(
+            loss=MAE(),
+            d_model=16,
+            n_heads=2,
+            metadata=metadata,
+        )
+
+
 @pytest.mark.parametrize("bad_context_length", [16, 30, 336, 512, 720])
 def test_multipatchformer_invalid_context_length_error(bad_context_length):
     """Test ValueError for context_length values with mismatched patch counts."""
