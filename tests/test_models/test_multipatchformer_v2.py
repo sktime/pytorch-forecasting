@@ -248,16 +248,17 @@ def test_multipatchformer_default_datamodule_context_length():
     assert loaded_forecaster._build_datamodule(data).context_length == 74
 
 
-def test_multipatchformer_rejects_multi_target_point_loss():
-    """Reject multi-target point-loss configs that the training path cannot consume."""
+@pytest.mark.parametrize("loss", [MAE(), QuantileLoss()])
+def test_multipatchformer_rejects_multi_target_loss(loss):
+    """Reject multi-target losses that the training path cannot consume."""
     metadata = {
         "context_length": 96,
         "prediction_length": 8,
         "n_features": {"continuous": 0, "categorical": 0, "target": 2},
     }
-    with pytest.raises(ValueError, match="Multi-target point losses are not supported"):
+    with pytest.raises(ValueError, match="Multi-target losses are not supported"):
         MultiPatchFormer(
-            loss=MAE(),
+            loss=loss,
             d_model=16,
             n_heads=2,
             metadata=metadata,
