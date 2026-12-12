@@ -325,7 +325,13 @@ def concat_sequences(
         Concatenated sequence.
     """  # noqa : E501
     if isinstance(sequences[0], rnn.PackedSequence):
-        return rnn.pack_sequence(sequences, enforce_sorted=False)
+        unpacked = []
+        for seq in sequences:
+            padded, lengths = rnn.pad_packed_sequence(seq, batch_first=True)
+            unpacked.extend(
+                padded[i, : int(length)] for i, length in enumerate(lengths)
+            )
+        return rnn.pack_sequence(unpacked, enforce_sorted=False)
     elif isinstance(sequences[0], torch.Tensor):
         return torch.cat(sequences, dim=0)
     elif isinstance(sequences[0], tuple | list):
