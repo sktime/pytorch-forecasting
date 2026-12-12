@@ -291,9 +291,9 @@ class MultiPatchFormer(TslibBaseModel):
 
     def _init_network(self):
         """Initialise the MultiPatchFormer network layers."""
-        if self.target_dim > 1 and not isinstance(self._loss, QuantileLoss):
+        if self.target_dim > 1:
             raise ValueError(
-                "Multi-target point losses are not supported by MultiPatchFormer."
+                "Multi-target losses are not supported by MultiPatchFormer."
             )
 
         self.patch_num1 = self._validate_hyperparameters()
