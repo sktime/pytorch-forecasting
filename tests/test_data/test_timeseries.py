@@ -97,6 +97,82 @@ def test_pickle(test_dataset):
     pickle.dumps(test_dataset.to_dataloader())
 
 
+def test_save_load_roundtrip(tmp_path, monkeypatch):
+    data = pd.DataFrame(
+        [
+            {
+                "group": group,
+                "category": "x" if time_idx % 2 == 0 else "y",
+                "real": float(time_idx),
+                "target": float(time_idx + (group == "b")),
+                "time_idx": time_idx,
+            }
+            for group in ["a", "b"]
+            for time_idx in range(8)
+        ]
+    )
+    dataset = TimeSeriesDataSet(
+        data,
+        time_idx="time_idx",
+        target="target",
+        group_ids=["group"],
+        max_encoder_length=3,
+        max_prediction_length=2,
+        min_encoder_length=2,
+        min_prediction_length=2,
+        time_varying_known_categoricals=["category"],
+        time_varying_known_reals=["time_idx", "real"],
+        time_varying_unknown_reals=["target"],
+        target_normalizer=GroupNormalizer(groups=["group"]),
+    )
+
+    real_load = torch.load
+
+    def strict_load(*args, **kwargs):
+        kwargs.setdefault("weights_only", True)
+        return real_load(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "load", strict_load)
+
+    path = tmp_path / "ds.pt"
+    dataset.save(path)
+    loaded = TimeSeriesDataSet.load(path)
+
+    assert isinstance(loaded, TimeSeriesDataSet)
+    assert len(loaded) == len(dataset)
+
+    loaded_parameters = loaded.get_parameters()
+    dataset_parameters = dataset.get_parameters()
+    assert loaded_parameters.keys() == dataset_parameters.keys()
+    for key, expected in dataset_parameters.items():
+        actual = loaded_parameters[key]
+        if key == "target_normalizer":
+            assert actual.groups == expected.groups
+            assert actual.missing_ == expected.missing_
+            pd.testing.assert_frame_equal(actual.norm_, expected.norm_)
+        elif key == "categorical_encoders":
+            assert actual.keys() == expected.keys()
+            for name, encoder in expected.items():
+                assert actual[name].classes_ == encoder.classes_
+                np.testing.assert_array_equal(
+                    actual[name].classes_vector_, encoder.classes_vector_
+                )
+        elif key == "scalers":
+            assert actual.keys() == expected.keys()
+            for name, scaler in expected.items():
+                np.testing.assert_array_equal(actual[name].mean_, scaler.mean_)
+                np.testing.assert_array_equal(actual[name].scale_, scaler.scale_)
+        else:
+            assert actual == expected
+
+    loaded_x, loaded_y = next(iter(loaded.to_dataloader(train=False, batch_size=4)))
+    dataset_x, dataset_y = next(iter(dataset.to_dataloader(train=False, batch_size=4)))
+    assert torch.equal(loaded_x["encoder_cont"], dataset_x["encoder_cont"])
+    assert torch.equal(loaded_x["decoder_target"], dataset_x["decoder_target"])
+    assert torch.equal(loaded_y[0], dataset_y[0])
+    assert loaded_y[1] == dataset_y[1]
+
+
 def check_dataloader_output(dataset: TimeSeriesDataSet, out: dict[str, torch.Tensor]):
     x, y = out
 

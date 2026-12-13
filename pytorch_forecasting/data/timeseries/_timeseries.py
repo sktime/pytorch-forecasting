@@ -1053,13 +1053,18 @@ class TimeSeriesDataSet(Dataset):
         """
         Load dataset from disk
 
+        Warning
+        -------
+        Loading uses pickle and can execute arbitrary code. Only load trusted files
+        produced by :meth:`~TimeSeriesDataSet.save`.
+
         Args:
             fname (str): filename to load from
 
         Returns:
             TimeSeriesDataSet
         """
-        obj = torch.load(fname)
+        obj = torch.load(fname, weights_only=False)
         assert isinstance(obj, cls), f"Loaded file is not of class {cls}"
         return obj
 
