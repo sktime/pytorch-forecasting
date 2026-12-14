@@ -58,6 +58,22 @@ def test_NaNLabelEncoder_add():
 
 
 @pytest.mark.parametrize(
+    "values, n_unknown",
+    [
+        ([(3, 4)], 1),
+        ([(3, 4), (3, 4), (5, 6)], 2),
+        (pd.Series(["x", np.nan, "x"], dtype=object), 2),
+    ],
+)
+def test_NaNLabelEncoder_add_nan_unknown_warning(values, n_unknown):
+    """Unknown tuples and a mix of strings and NaN are encoded as NaN."""
+    encoder = NaNLabelEncoder(add_nan=True).fit(pd.Series(["known"]))
+    with pytest.warns(UserWarning, match=f"Found {n_unknown} unknown classes"):
+        encoded = encoder.transform(values)
+    assert encoded.tolist() == [0] * len(values)
+
+
+@pytest.mark.parametrize(
     "kwargs",
     [
         dict(method="robust"),
