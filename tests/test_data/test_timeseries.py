@@ -545,6 +545,81 @@ def test_lagged_variables_with_missing_timesteps(constant_fill_strategy):
         np.testing.assert_allclose(lagged.numpy(), expected)
 
 
+@pytest.mark.parametrize("dtypes", [{"group": float}, {"time_idx": "Int64"}])
+def test_lagged_variables_with_missing_timesteps_dtypes(dtypes):
+    """Lags with missing time steps work for float group ids and Int64 time."""
+    time_idx = np.array([0, 1, 2, 5, 6, 7, 8, 9])
+    data = pd.DataFrame(
+        dict(
+            group=np.repeat([1, 2], len(time_idx)),
+            time_idx=np.tile(time_idx, 2),
+            target=np.arange(2 * len(time_idx), dtype=float),
+        )
+    )
+    data["x"] = data["time_idx"] * 10.0 + data["group"]
+    data = data.astype(dtypes)
+    dataset = TimeSeriesDataSet(
+        data,
+        time_idx="time_idx",
+        target="target",
+        group_ids=["group"],
+        max_encoder_length=2,
+        max_prediction_length=1,
+        time_varying_known_reals=["x"],
+        lags={"x": [2]},
+        scalers={"x": None},
+        constant_fill_strategy={"x": -1.0},
+        allow_missing_timesteps=True,
+    )
+
+    time = dataset.data["time"].numpy()
+    x = dataset.data["reals"][:, dataset.reals.index("x")].numpy()
+    lagged = dataset.data["reals"][:, dataset.reals.index("x_lagged_by_2")].numpy()
+    group = (x - time * 10.0).round()
+    source_time = time - 2
+    expected = np.where(
+        np.isin(source_time, time_idx), source_time * 10.0 + group, -1.0
+    )
+    np.testing.assert_allclose(lagged, expected)
+
+
+def test_lagged_categorical_with_missing_timesteps_constant_fill():
+    """A constant fill outside the categories of a lagged categorical is encoded."""
+    time_idx = np.array([0, 1, 2, 5, 6, 7, 8, 9])
+    data = pd.DataFrame(
+        dict(
+            group="a",
+            time_idx=time_idx,
+            target=np.arange(len(time_idx), dtype=float),
+            x=pd.Categorical(["a", "b"] * 4, categories=["a", "b"]),
+        )
+    )
+    dataset = TimeSeriesDataSet(
+        data,
+        time_idx="time_idx",
+        target="target",
+        group_ids=["group"],
+        max_encoder_length=2,
+        max_prediction_length=1,
+        time_varying_known_categoricals=["x"],
+        lags={"x": [2]},
+        categorical_encoders={"x": NaNLabelEncoder(add_nan=True)},
+        constant_fill_strategy={"x": "missing"},
+        allow_missing_timesteps=True,
+    )
+
+    time = dataset.data["time"].numpy()
+    lagged = dataset.data["categoricals"][
+        :, dataset.categoricals.index("x_lagged_by_2")
+    ].numpy()
+    values = dict(zip(time_idx, data["x"]))
+    classes = dataset.get_transformer("x").classes_
+    # the unknown fill value is encoded as NaN by the encoder
+    expected = [classes[values[t - 2]] if t - 2 in values else 0 for t in time]
+    assert lagged.tolist() == expected
+    assert dataset.encoded_constant_fill_strategy["x"] == 0
+
+
 def test_lagged_variable_known_unknown_assignment(test_data):
     """
     Test that lagged variables are assigned to known or unknown variables correctly:

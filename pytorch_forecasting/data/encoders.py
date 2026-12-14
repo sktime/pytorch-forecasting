@@ -401,7 +401,7 @@ class NaNLabelEncoder(
                 if cond.any():
                     warnings.warn(
                         (
-                            f"Found {np.unique(np.asarray(y)[cond]).size} "
+                            f"Found {pd.unique(np.asarray(y)[cond]).size} "
                             "unknown classes which were set to NaN"
                         ),
                         UserWarning,
