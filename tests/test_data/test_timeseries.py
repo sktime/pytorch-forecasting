@@ -500,6 +500,51 @@ def test_lagged_variables(test_data, kwargs):
             ).all(), "lagged target must be the same as non-lagged target"
 
 
+@pytest.mark.parametrize("constant_fill_strategy", [None, {"x": -1.0}])
+def test_lagged_variables_with_missing_timesteps(constant_fill_strategy):
+    """Lags are taken in time steps, not rows, if time steps are missing."""
+    missing = [6, 7]
+    time_idx = np.array([t for t in range(30) if t not in missing])
+    data = pd.DataFrame(
+        dict(
+            group="a",
+            time_idx=time_idx,
+            target=np.sin(time_idx / 3.0) + 2.0,
+            x=time_idx.astype(float),
+        )
+    )
+    lags = [1, 3]
+    dataset = TimeSeriesDataSet(
+        data,
+        time_idx="time_idx",
+        target="target",
+        group_ids=["group"],
+        max_encoder_length=4,
+        max_prediction_length=2,
+        time_varying_known_reals=["x"],
+        lags={"x": lags},
+        scalers={"x": None},
+        constant_fill_strategy=constant_fill_strategy,
+        allow_missing_timesteps=True,
+        target_normalizer=GroupNormalizer(groups=["group"]),
+    )
+
+    time = dataset.data["time"].numpy()
+    # the first max(lags) time steps are cut, the rows after the gap are kept
+    assert time.tolist() == [t for t in time_idx if t >= max(lags)]
+    for lag in lags:
+        lagged = dataset.data["reals"][:, dataset.reals.index(f"x_lagged_by_{lag}")]
+        source_time = time - lag
+        if constant_fill_strategy is None:
+            # forward fill: last observed time step before the missing one
+            expected = np.array([time_idx[time_idx <= t].max() for t in source_time])
+        else:
+            expected = np.where(
+                np.isin(source_time, missing), -1.0, source_time.astype(float)
+            )
+        np.testing.assert_allclose(lagged.numpy(), expected)
+
+
 def test_lagged_variable_known_unknown_assignment(test_data):
     """
     Test that lagged variables are assigned to known or unknown variables correctly:
