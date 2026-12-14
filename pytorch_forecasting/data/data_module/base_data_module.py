@@ -108,7 +108,6 @@ class BaseTimeSeriesDataModule(LightningDataModule):
         self.val_windows = None
         self.test_windows = None
         self.predict_windows = None
-        self.series_times = {}
         self.train_dataset = None
         self.val_dataset = None
         self.test_dataset = None
@@ -259,8 +258,75 @@ class BaseTimeSeriesDataModule(LightningDataModule):
             ``y`` in the space of the original target, same shape as input.
         """
 
-    def window_index(self, windows: list) -> dict[str, np.ndarray]:
-        """Label each forecast step of ``windows`` with its group and time.
+    def to_timeseries(
+        self,
+        prediction: torch.Tensor | list[torch.Tensor],
+        info: dict | None = None,
+        label_targets: bool = True,
+    ) -> TimeSeries:
+        """Predictions on ``predict_windows`` as a ``TimeSeries``.
+
+        Parameters
+        ----------
+        prediction : torch.Tensor or list of torch.Tensor
+            Model output of shape ``(n_windows, prediction_length, ...)``, one
+            entry per target if there are several targets, aligned with
+            ``predict_windows``.
+        info : dict, optional
+            Other outputs of the prediction. ``"y"``, if present, is replaced by
+            one ``<target>_actual`` column per target. The rest is stored as
+            ``info`` on the result.
+        label_targets : bool, default=True
+            Name the output columns after the targets, else ``y0, y1, ...``.
+
+        Returns
+        -------
+        TimeSeries
+            One row per forecast step, in the space of the original target, with
+            the group and time columns of the data, one column per output,
+            ``<time>_origin`` (the last encoder time of the window) and the
+            actual columns. The origin and actual columns are not part of the
+            schema.
+
+        Raises
+        ------
+        ValueError
+            If ``prediction`` does not have one entry per predict window.
+        """
+        windows = self.predict_windows
+        first = prediction[0] if isinstance(prediction, (list, tuple)) else prediction
+        if len(first) != len(windows):
+            raise ValueError(
+                f"`prediction` has {len(first)} windows, expected "
+                f"{len(windows)}, one per predict window."
+            )
+
+        y = self.inverse_transform_target(prediction, windows)
+        if isinstance(y, (list, tuple)):
+            y = torch.stack(list(y), dim=2)
+        y = y.reshape(y.shape[0] * y.shape[1], -1)
+
+        data = self.time_series
+        metadata = data.get_metadata()
+        groups, times, origins, y_true = self._window_rows(windows)
+        extra = {f"{data._time}_origin": origins}
+
+        info = dict(info or {})
+        if info.pop("y", None) is not None:
+            for i, col in enumerate(metadata["cols"]["y"]):
+                extra[f"{col}_actual"] = y_true[:, i]
+
+        return TimeSeries.from_tensors(
+            {"y": y, "t": times},
+            time=data._time,
+            metadata=metadata if label_targets else None,
+            groups=groups,
+            info=info,
+            extra=extra,
+        )
+
+    def _window_rows(self, windows: list) -> tuple:
+        """Group values, time, origin and raw target of each forecast step.
 
         Parameters
         ----------
@@ -270,52 +336,28 @@ class BaseTimeSeriesDataModule(LightningDataModule):
 
         Returns
         -------
-        dict of str to np.ndarray
-            ``n_windows * pred_length`` entries per key: the group columns of
-            the data, its time column, and ``<time>_origin``, the last encoder
-            time of the window.
+        tuple
+            ``(groups, times, origins, y)``, one entry per forecast step.
+            ``groups`` maps each group column to its values, ``origins`` holds
+            the last encoder time of the window, and ``y`` has shape
+            ``(n_steps, n_targets)``.
         """
         data = self.time_series
-        time = data._time
-        times = self.series_times
+        series = {s: data[s] for s in {w[0] for w in windows}}
 
         w = np.asarray(windows, dtype=np.int64).reshape(-1, 4)
         rows = np.repeat(w[:, 0], w[:, 3])
-
         keys = [k if isinstance(k, tuple) else (k,) for k in data._group_ids]
-        index = {
+        groups = {
             col: np.asarray([k[i] for k in keys])[rows]
             for i, col in enumerate(data._group)
         }
-        index[time] = np.concatenate(
-            [times[s][st + enc : st + enc + pred] for s, st, enc, pred in windows]
-        )
-        index[f"{time}_origin"] = np.repeat(
-            [times[s][st + enc - 1] for s, st, enc, _ in windows], w[:, 3]
-        )
-        return index
 
-    def window_targets(self, windows: list) -> torch.Tensor:
-        """Raw target values of the forecast steps of ``windows``.
-
-        Parameters
-        ----------
-        windows : list of tuple
-            One entry per window, ``(series_idx, start_idx, enc_length,
-            pred_length)``.
-
-        Returns
-        -------
-        torch.Tensor
-            of shape ``(n_windows, pred_length, n_targets)``, not normalized.
-        """
-        raw = {s: self.time_series[s]["y"] for s in {w[0] for w in windows}}
-        return torch.stack(
-            [
-                torch.as_tensor(raw[s][st + enc : st + enc + pred])
-                for s, st, enc, pred in windows
-            ]
-        )
+        steps = [(series[s], st + enc, pred) for s, st, enc, pred in windows]
+        times = np.concatenate([x["t"][f : f + p] for x, f, p in steps])
+        origins = np.repeat([x["t"][f - 1] for x, f, _ in steps], w[:, 3])
+        y = torch.cat([x["y"][f : f + p] for x, f, p in steps]).numpy()
+        return groups, times, origins, y.reshape(len(times), -1)
 
     @abstractmethod
     def _preprocess_data(self, series_idx) -> dict[str, Any]:

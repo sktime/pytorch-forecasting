@@ -444,7 +444,7 @@ class TimeSeries(Dataset):
     @classmethod
     def from_tensors(
         cls,
-        tensors: dict[str, torch.Tensor],
+        tensors: dict,
         time: str,
         metadata: TimeSeriesMetadata | dict | None = None,
         groups: dict | None = None,
@@ -455,9 +455,10 @@ class TimeSeries(Dataset):
 
         Parameters
         ----------
-        tensors : dict of str to torch.Tensor
-            must contain ``"y"``, of shape ``(n, n_targets)`` or ``(n,)``.
-            May contain ``"t"``, of shape ``(n,)``; defaults to ``arange(n)``.
+        tensors : dict
+            must contain ``"y"``, a tensor of shape ``(n, n_targets)`` or ``(n,)``.
+            May contain ``"t"``, an array of shape ``(n,)`` with the time of each
+            row; defaults to ``arange(n)``.
         time : str
             name of the time column, which holds ``tensors["t"]``.
         metadata : TimeSeriesMetadata or dict, optional
