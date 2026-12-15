@@ -139,8 +139,9 @@ Then ``fit()`` and ``predict()`` work on ``TimeSeries``:
 DataModule metadata, trains it, and keeps the fitted transforms for later
 prediction. ``predict()`` reuses those transforms, runs inference, and returns a
 ``TimeSeries`` with one row per forecast step. Its frame holds ``_series``,
-``_time_idx``, the target column, and any extra outputs requested through
-``return_info``.
+``_time_idx``, and the target columns. Extra outputs requested through
+``return_info`` are stored in the ``info`` dict, not in the frame, except
+``"y"``, which adds one ``<target>_actual`` column per target.
 
 The Forecaster also accepts ``ckpt_path``. A Forecaster loaded that way can call
 ``predict()`` without fitting again.
@@ -195,8 +196,10 @@ categories seen in training.
        columns = [
            "time_idx", "y", "series_id", "known_value", "unknown_value", "series_type"
        ]
-       encoded = frame[columns].assign(
-           series_type=series_type_encoder.transform(frame["series_type"])
+       encoded = (
+           frame[columns]
+           .assign(series_type=series_type_encoder.transform(frame["series_type"]))
+           .sort_values(["series_id", "time_idx"])
        )
        return TimeSeries(
            data=encoded,
@@ -355,8 +358,24 @@ observations for both the encoder and forecast windows.
    predictions = forecaster.predict(to_v2_timeseries(prediction_data))
 
 ``validation_predictions`` and ``predictions`` are ``TimeSeries`` objects. Each
-row is one forecast step, labelled with its source series and time index. Use
-``predictions.to_pandas()`` to work with the forecasts as a data frame.
+row is one forecast step, but the labels are positional, not the source values:
+``_series`` is the index of the series in the input ``TimeSeries`` and
+``_time_idx`` is the row position within that series. A series with a 30-step
+encoder and a 6-step horizon therefore has forecast rows at ``_time_idx`` 30 to
+35. To join forecasts to the source data, map ``_series`` through the group
+order of the input data and take the row at ``_time_idx``. For
+``validation_predictions`` and ``v2_validation``:
+
+.. code-block:: python
+
+   forecast = validation_predictions.to_pandas()
+   groups = v2_validation.data.groupby(v2_validation.group)
+   group_ids = list(groups.groups)
+   forecast["series_id"] = forecast["_series"].map(dict(enumerate(group_ids)))
+   forecast["time_idx"] = [
+       groups.get_group(group_ids[series]).iloc[position]["time_idx"]
+       for series, position in zip(forecast["_series"], forecast["_time_idx"])
+   ]
 
 The Forecaster creates a data-attached DataModule when fitting and retains the
 fitted preprocessing for prediction. Its ``fit()`` and ``predict()`` methods

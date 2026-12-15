@@ -40,14 +40,18 @@ metadata, and returns the checkpoint path.
 ``predict(data, mode="prediction", return_info=None, ...)`` applies the
 transforms fitted during ``fit`` and runs inference. For ``mode="prediction"``
 and ``mode="quantiles"`` it returns a ``TimeSeries`` with one row per forecast
-step. The frame holds ``_series``, ``_time_idx``, the target columns, and any
-extra outputs requested through ``return_info``. For ``mode="raw"`` it returns
-the model's dictionary. Values are in the space of the fitted target
-normalizer.
+step. The frame holds ``_series``, ``_time_idx``, and one column per output:
+``mode="prediction"`` names them after the targets, while ``mode="quantiles"``
+names them ``y0``, ``y1``, and so on, whatever the target is called. Extra
+outputs requested through ``return_info`` go to the ``info`` dict, except
+``"y"``, which adds one ``<target>_actual`` column per target. For
+``mode="raw"`` it returns the model's dictionary. Values are in the space of
+the fitted target normalizer.
 
-The returned ``TimeSeries`` is also the input type for the next step, so a
-forecast can feed straight back into ``predict()`` or be converted with
-``to_pandas()`` for downstream work.
+The returned ``TimeSeries`` can be converted with ``to_pandas()`` for
+downstream work. It cannot be passed straight back to ``predict()``: its
+metadata is marked as a prediction and it carries no input features, which
+``predict()`` rejects.
 
 Code example
 ------------
@@ -99,19 +103,20 @@ again:
 
 .. code-block:: python
 
-    forecaster = TFTForecaster(
+    fitted = forecaster.datamodule_  # kept from the training run
+    loaded = TFTForecaster(
         ckpt_path="checkpoints/best-epoch=9-step=20.ckpt",
-        datamodule=EncoderDecoderTimeSeriesDataModule(
-            max_encoder_length=30,
-            max_prediction_length=6,
-        ),
+        datamodule=fitted,
     )
-    predictions = forecaster.predict(test_series)
+    predictions = loaded.predict(test_series)
 
 The DataModule configuration and metadata are read from the files saved next to
-the checkpoint. Those files hold constructor arguments, not the fitted target
-normalizer or feature scalers, so pass the DataModule you used for training if
-prediction needs the exact transforms from that run.
+the checkpoint, but those files hold constructor arguments only: the fitted
+target normalizer and feature scalers are not among them. Pass the fitted
+DataModule from the training run, which ``fit()`` keeps in
+``forecaster.datamodule_``. The original data-less DataModule stays unfitted, so
+passing it leaves the inputs unscaled. A supplied DataModule takes precedence
+over the saved configuration.
 
 Low-level alternative
 ---------------------

@@ -20,6 +20,8 @@ TimeSeries: the data container
 
 ``TimeSeries`` accepts raw tabular data (e.g., pandas DataFrames), describes the column roles such as ``time``, ``target``, ``group``, ``num``, ``cat``, ``known``, ``unknown``, and ``static``, and turns the data into ``torch`` tensors for the pipeline. It is the input to ``fit()`` and ``predict()`` and the output of ``predict()``.
 
+String columns among the features, including ``cat`` and ``static`` ones, must be integer-encoded before constructing ``TimeSeries``: it converts features to tensors on access, so object columns fail. See the :doc:`migration guide <migration-v1-v2>` for an encoding example.
+
 Unlike the v1 dataset, ``TimeSeries`` does not handle preprocessing, splitting, or batching, keeping it lightweight and highly modular.
 
 .. autoclass:: pytorch_forecasting.data.timeseries._timeseries_v2.TimeSeries

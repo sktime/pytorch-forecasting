@@ -31,6 +31,10 @@ The Forecaster is the shortest route. Configure a data-less DataModule and a Tra
 
 Here is a complete example of the V2 workflow using the Temporal Fusion Transformer (TFT):
 
+``TimeSeries`` converts features to tensors on access, so any string column named
+in ``cat`` (or ``static``) must be integer-encoded first. See the
+:doc:`migration guide <migration-v1-v2>` for an encoding example.
+
 1. Using a :doc:`Forecaster <pkg_v2>`:
 
 .. code-block:: python
