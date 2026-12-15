@@ -17,8 +17,9 @@ For the complete API references, see the :doc:`v1 API <api>` and
 At a glance
 -----------
 
-The biggest change in v2 is the separation of data preparation, model logic,
-and workflow orchestration:
+The v2 pipeline separates data handling, model logic, and workflow
+orchestration. ``TimeSeries`` is the standardised data container that goes into
+the pipeline, and forecasts come back out as a ``TimeSeries`` too.
 
 .. list-table::
    :header-rows: 1
@@ -27,31 +28,35 @@ and workflow orchestration:
    * - Concern
      - v1
      - v2
-   * - Raw data
+   * - Data container
      - :class:`~pytorch_forecasting.data.timeseries.TimeSeriesDataSet`
-     - :class:`~pytorch_forecasting.data.timeseries._timeseries_v2.TimeSeries`
-       (D1 layer)
+     - :class:`~pytorch_forecasting.data.timeseries._timeseries_v2.TimeSeries`,
+       a data frame plus its schema. It is the input to ``fit()`` and
+       ``predict()`` and the output of ``predict()``.
    * - Preprocessing and batching
      - Handled by ``TimeSeriesDataSet``
-     - A Lightning ``DataModule`` (D2 layer)
+     - A Lightning ``DataModule``
    * - Model
      - A Lightning model usually created with ``.from_dataset()``
-     - A data-agnostic Lightning model created from D2 metadata (M layer)
+     - A data-agnostic Lightning model created from DataModule metadata
    * - High-level workflow
      - ``Trainer.fit(model, train_dataloader, ...)``
-     - A v2 Forecaster's ``fit()`` and ``predict()`` methods (P layer), or the
-       Lightning workflow directly
+     - A v2 Forecaster's ``fit()`` and ``predict()`` methods
+   * - Lower-level workflow
+     - ``Trainer.fit(model, train_dataloader, ...)``
+     - ``Trainer.fit(model, datamodule=datamodule)`` with a model built from
+       the DataModule metadata
    * - Configuration
      - Dataset and model arguments are commonly coupled
-     - A Forecaster combines model settings with a configured DataModule and
-       Lightning ``Trainer``
+     - A Forecaster combines a configured DataModule, a Lightning ``Trainer``,
+       and the model parameters
 
 
 What stays the same
 -------------------
 
 * Both APIs use PyTorch and Lightning. Custom Lightning trainers and
-  dataloaders remain available through the v2 M-layer workflow.
+  dataloaders remain available through the v2 model-layer workflow.
 * The existing metrics and normalizers remain available. v2 models use the
   same metrics package while the v2 interface is being developed.
 * The forecasting concepts are unchanged: targets, groups, known and unknown
@@ -65,16 +70,20 @@ What stays the same
 What changes
 ------------
 
-* ``TimeSeriesDataSet`` is replaced by a lightweight v2 ``TimeSeries`` D1
-  dataset plus a D2 ``DataModule``. The D1 dataset ingests the tabular data and
-  records metadata; the D2 module handles normalization, scaling, splitting,
-  and dataloaders.
+* ``TimeSeriesDataSet`` is replaced by ``TimeSeries``, a standardised data
+  container. It holds the data frame and describes the column roles: time,
+  target, group, ``num``, ``cat``, ``known``, ``unknown``, and ``static``. It
+  does not normalize, scale, split, or batch anything; that work belongs to the
+  DataModule.
 * v2 models do not receive a v1 dataset. They receive metadata produced by the
-  D2 module and operate on dictionaries of tensors.
-* For models migrated to the v2 Forecaster API, a model-specific Forecaster
-  connects model settings, a D2 DataModule, and a Lightning ``Trainer`` behind
-  ``fit()`` and ``predict()`` methods. This replaces the earlier v2
-  Package-wrapper API.
+  DataModule and operate on dictionaries of tensors.
+* For models with a v2 Forecaster, a model-specific class such as
+  ``TFTForecaster`` connects the model parameters with a DataModule and a
+  Lightning ``Trainer`` behind ``fit()`` and ``predict()``. This replaces the
+  earlier v2 Package-wrapper API.
+* ``Forecaster.predict()`` returns a ``TimeSeries``, so downstream code reads
+  the forecast from the same container type that went in. Use ``to_pandas()``
+  when you need a data frame.
 * v2 model and Forecaster class names are not always the same as v1 names. Check
   the :doc:`v2 model overview <models_v2>` before choosing a replacement.
 * By default, ``Forecaster.fit()`` saves the best model checkpoint alongside
@@ -84,6 +93,62 @@ What changes
   Forecaster from these artifacts does not restore those fitted transforms,
   so its predictions can differ from those of the original fitted Forecaster.
   Do not assume that a v1 checkpoint can be loaded by a v2 class (or vice versa).
+
+
+The Forecaster API
+------------------
+
+A Forecaster is the high-level entry point for a model. Each supported
+architecture has one: ``TFTForecaster``, ``DLinearForecaster``,
+``NHiTSForecaster``, and so on. It takes three things in the constructor:
+
+* a DataModule with no data attached, which holds the sequence lengths,
+  scalers, encoders, batch size, and split proportions;
+* a Lightning ``Trainer``;
+* the model parameters, passed directly to the Forecaster. There is no separate
+  model configuration dictionary.
+
+Then ``fit()`` and ``predict()`` work on ``TimeSeries``:
+
+.. code-block:: python
+
+   from lightning.pytorch import Trainer
+   from pytorch_forecasting.data.data_module import (
+       EncoderDecoderTimeSeriesDataModule,
+   )
+   from pytorch_forecasting.metrics import MAE
+   from pytorch_forecasting.models.temporal_fusion_transformer import (
+       TFTForecaster,
+   )
+
+   forecaster = TFTForecaster(
+       datamodule=EncoderDecoderTimeSeriesDataModule(
+           max_encoder_length=30,
+           max_prediction_length=6,
+           batch_size=64,
+       ),
+       trainer=Trainer(max_epochs=10),
+       loss=MAE(),
+       hidden_size=32,
+   )
+
+   forecaster.fit(train_series)
+   predictions = forecaster.predict(new_series)  # returns a TimeSeries
+
+``fit()`` attaches the data to the DataModule, builds the model from the
+DataModule metadata, trains it, and keeps the fitted transforms for later
+prediction. ``predict()`` reuses those transforms, runs inference, and returns a
+``TimeSeries`` with one row per forecast step. Its frame holds ``_series``,
+``_time_idx``, the target column, and any extra outputs requested through
+``return_info``.
+
+The Forecaster also accepts ``ckpt_path``. A Forecaster loaded that way can call
+``predict()`` without fitting again.
+
+If you need control over the training loop, skip the Forecaster and use the
+model layer: build the ``TimeSeries``, then the DataModule, then the model with
+``metadata=datamodule.metadata``, and call ``Trainer.fit(model, datamodule=...)``
+yourself. Both routes are shown below.
 
 
 Migration steps
@@ -96,19 +161,20 @@ Do not replace a production v1 pipeline before testing the new pipeline on the
 same data, split, metrics, and forecast horizon. v1 remains the stable API;
 the :doc:`v1 tutorials <tutorials>` and :doc:`v1 API <api>` continue to apply.
 
-2. Describe the data with the v2 D1 layer
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+2. Describe the data with ``TimeSeries``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The v1 dataset combines data description, preprocessing, windowing, and
-dataloaders. In v2, pass only the columns the model needs: ``TimeSeries``
-includes every column other than the time, group, weight, and target columns
-as a feature, even if it is absent from ``num`` and ``cat``. Encode string
-categorical features as integers before passing them to ``TimeSeries``.
-The ``EncoderDecoderTimeSeriesDataModule`` does not automatically encode
-those columns. Split by series before fitting the encoder so that held-out
-categories do not enter its vocabulary. This example assumes at least four
-series with at least 36 observations each, no missing ``series_type`` values,
-and that validation and prediction contain only categories seen in training.
+The v1 dataset combined data description, preprocessing, windowing, and
+dataloaders. ``TimeSeries`` only describes the data, so pass only the columns
+the model needs. Every column other than the time, group, weight, and target
+columns is treated as a feature, even if it is absent from ``num`` and ``cat``.
+Encode string categorical features as integers before passing them to
+``TimeSeries``. The ``EncoderDecoderTimeSeriesDataModule`` does not
+automatically encode those columns. Split by series before fitting the encoder
+so that held-out categories do not enter its vocabulary. This example assumes
+at least four series with at least 36 observations each, no missing
+``series_type`` values, and that validation and prediction contain only
+categories seen in training.
 
 .. code-block:: python
 
@@ -169,7 +235,7 @@ configuration in one ``TimeSeriesDataSet`` call:
 
 The v2 names are intentionally shorter, but they are not a mechanical rename
 for every v1 dataset option. Review the :doc:`v2 data documentation <data_v2>`
-for the supported D1 and D2 parameters.
+for the supported ``TimeSeries`` and DataModule parameters.
 
 Column roles are split across two kinds of v2 arguments: ``num`` and ``cat``
 declare a column's data type, while ``known``, ``unknown``, and ``static``
@@ -199,16 +265,16 @@ map as follows:
    * - ``static_reals`` and ``static_categoricals``
      - ``num`` or ``cat``, plus ``static``
    * - ``max_encoder_length`` and ``max_prediction_length``
-     - D2 DataModule arguments
+     - DataModule arguments
 
-The same column can appear in both a type list and a temporal-role list. The
-v2 D1 layer only describes the columns; sequence construction, preprocessing,
-and batching remain D2 responsibilities.
+The same column can appear in both a type list and a temporal-role list.
+``TimeSeries`` only describes the columns; sequence construction,
+preprocessing, and batching happen in the DataModule.
 
-3. Move preprocessing and loaders to D2
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+3. Move preprocessing and batching to the DataModule
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Create a DataModule using the D1 training dataset. Since the split was made
+Create a DataModule using the training ``TimeSeries``. Since the split was made
 before encoding, set ``train_val_test_split=(1.0, 0.0, 0.0)`` to use all the
 training series and keep validation separate. This DataModule honors the
 configured proportions when it receives at least three series. It also
@@ -229,8 +295,8 @@ loading:
        batch_size=64,
    )
 
-When D2 manages the split, it randomly splits whole series, with defaults of
-``(0.7, 0.15, 0.15)`` for training, validation, and testing. Use
+When the DataModule manages the split, it randomly splits whole series, with
+defaults of ``(0.7, 0.15, 0.15)`` for training, validation, and testing. Use
 ``torch.manual_seed(...)`` before fitting or calling setup for reproducible
 splits. With one series, the DataModule reuses it for all three splits;
 reserve a separate time period to evaluate on unseen data. With two series,
@@ -245,18 +311,18 @@ initialize a v2 model. The exact DataModule must match the input structure
 expected by the model; see the compatibility information in
 :doc:`v2 models <models_v2>`.
 
-4. Choose the Forecaster or M-layer workflow
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+4. Fit with a Forecaster
+~~~~~~~~~~~~~~~~~~~~~~~~
 
-The P layer provides model-specific Forecasters with ``fit()`` and
-``predict()`` methods. Configure a data-less D2 DataModule and Lightning
-Trainer on the Forecaster; pass D1 datasets to ``fit()`` and ``predict()``.
-This example runs validation separately after fitting. With no validation
-during training, use ``save_ckpt=False`` and a Trainer with checkpointing
-disabled. The fit saves neither a checkpoint nor the Forecaster configuration
-artifacts. For the additional prediction call, ``prediction_data`` is a
-separate DataFrame with the same columns and enough observations for both the
-encoder and forecast windows.
+The Forecaster handles the DataModule setup, model initialization, training, and
+the transforms that prediction needs. Configure a data-less DataModule and a
+Lightning ``Trainer`` on the Forecaster, then pass ``TimeSeries`` objects to
+``fit()`` and ``predict()``. This example runs validation separately after
+fitting. With no validation during training, use ``save_ckpt=False`` and a
+Trainer with checkpointing disabled. The fit then saves neither a checkpoint nor
+the Forecaster configuration artifacts. For the additional prediction call,
+``prediction_data`` is a separate DataFrame with the same columns and enough
+observations for both the encoder and forecast windows.
 
 .. code-block:: python
 
@@ -288,13 +354,19 @@ encoder and forecast windows.
    validation_predictions = forecaster.predict(v2_validation)
    predictions = forecaster.predict(to_v2_timeseries(prediction_data))
 
-The Forecaster creates a data-attached D2 DataModule when fitting and retains
-the fitted preprocessing for prediction. Its ``fit()`` and ``predict()``
-methods accept D1 ``TimeSeries`` objects, not a DataModule or DataLoader.
+``validation_predictions`` and ``predictions`` are ``TimeSeries`` objects. Each
+row is one forecast step, labelled with its source series and time index. Use
+``predictions.to_pandas()`` to work with the forecasts as a data frame.
 
-Use the M layer directly when you need full control over the Lightning
-workflow. In that case, construct the DataModule first and pass its metadata to
-the v2 model:
+The Forecaster creates a data-attached DataModule when fitting and retains the
+fitted preprocessing for prediction. Its ``fit()`` and ``predict()`` methods
+accept ``TimeSeries`` objects, not a DataModule or DataLoader.
+
+5. Use the model layer directly
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use the model layer when you need full control over the Lightning workflow. In
+that case, construct the DataModule first and pass its metadata to the v2 model:
 
 .. code-block:: python
 
@@ -315,7 +387,7 @@ the v2 model:
        model, datamodule=datamodule
    )
 
-5. Validate before switching
+6. Validate before switching
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Compare the v1 and v2 pipelines using the same:
@@ -328,13 +400,32 @@ Compare the v1 and v2 pipelines using the same:
 
 The output containers are not guaranteed to have the same structure. A
 Forecaster returns a v2 ``TimeSeries`` for point or quantile predictions and a
-dictionary in raw mode; direct M-layer prediction also returns a dictionary.
+dictionary in raw mode; direct model-layer prediction also returns a dictionary.
 Adapt downstream code rather than assuming that v1's ``output`` or decoded
 prediction fields are present.
 
-When D2 normalizes the target, ``Forecaster.predict()`` returns forecasts on
-the normalized scale. Apply the inverse of the fitted target transform before
-comparing them with v1 forecasts or actual values on the original scale.
+When the DataModule normalizes the target, ``Forecaster.predict()`` returns
+forecasts on the normalized scale. Apply the inverse of the fitted target
+transform before comparing them with v1 forecasts or actual values on the
+original scale.
+
+
+Tutorials
+---------
+
+The v2 notebooks cover both routes on the same synthetic data:
+
+* :doc:`v2 training and inference vignette <tutorials/ptf_V2_example>` builds a
+  ``TimeSeries`` and trains TFT twice: once through ``TFTForecaster`` with
+  ``fit()`` and ``predict()``, and once through the model and DataModule
+  directly. The Forecaster route is the shorter of the two.
+* :doc:`TSLib vignette <tutorials/tslib_v2_example>` uses the low-level route
+  with ``TslibDataModule`` and a TimeXer model, for architectures that expect
+  that input layout.
+* The full list is in :doc:`v2 tutorials <tutorials_v2>`.
+
+Use the Forecaster vignette as the quickstart and the low-level one as the
+reference when you need a custom training loop, callbacks, or preprocessing.
 
 
 Common replacements
@@ -347,9 +438,9 @@ Common replacements
    * - v1 workflow
      - v2 workflow
    * - ``TimeSeriesDataSet``
-     - ``TimeSeries`` plus a compatible D2 ``DataModule``
+     - ``TimeSeries`` plus a compatible DataModule
    * - ``TimeSeriesDataSet.from_dataset(...)``
-     - Build the appropriate D1 data and D2 split/configuration explicitly
+     - Build the appropriate ``TimeSeries`` and DataModule split explicitly
    * - ``dataset.to_dataloader(...)``
      - Lightning calls setup in ``Trainer.fit()`` and ``Trainer.predict()``.
        When accessing loaders directly, call ``datamodule.setup("fit")``
@@ -362,10 +453,10 @@ Common replacements
      - Instantiate the v2 model with ``metadata=datamodule.metadata``
    * - ``Trainer.fit(model, train_dataloaders=..., ...)``
      - ``Trainer.fit(model, datamodule=datamodule)`` or a model's Forecaster
-       ``fit(dataset)`` (where available)
+       ``fit(series)`` (where available)
    * - ``model.predict(dataloader, ...)``
-     - A model's Forecaster ``predict(dataset)`` method (where available), or
-       the M-layer model's ``predict(dataloader, ...)`` method
+     - A model's Forecaster ``predict(series)`` method (where available), or
+       the model-layer model's ``predict(dataloader, ...)`` method
    * - Dataset parameters saved manually
      - Forecaster checkpointing saves model and DataModule configurations
        and metadata, without the fitted preprocessing state
@@ -379,7 +470,7 @@ TIDE, TimeXer, TSMixer, xLSTMTime, DecoderMLP, SOFTS, SCINet, PatchTST,
 FreTS, ModernTCN, UniTS, and NHiTS. Forecaster support and DataModule
 compatibility vary by model and can change during the beta period; check the
 generated :doc:`v2 model overview <model_list>` and the individual
-:doc:`M layer <m_layer_v2>` and :doc:`P layer <pkg_v2>` references.
+:doc:`model layer <m_layer_v2>` and :doc:`Forecaster <pkg_v2>` references.
 
 Having a v2 model with a similar name does not imply v1 checkpoint or output
 compatibility. Treat each model as a new implementation and validate it against
@@ -390,12 +481,12 @@ Migration checklist
 -------------------
 
 * [ ] Keep the current v1 environment and checkpoint available.
-* [ ] Identify the v2 model and compatible D2 DataModule.
-* [ ] Translate the v1 dataset column roles into a D1 ``TimeSeries``.
-* [ ] Select and encode input features before D1; configure scaling, splitting,
-      and batching in D2.
-* [ ] Choose the P layer for convenience or the M layer for custom Lightning
-      control.
+* [ ] Identify the v2 model and compatible DataModule.
+* [ ] Translate the v1 dataset column roles into a ``TimeSeries``.
+* [ ] Select and encode input features before ``TimeSeries``; configure scaling,
+      splitting, and batching in the DataModule.
+* [ ] Choose a Forecaster for convenience or the model layer for custom
+      Lightning control.
 * [ ] Compare forecasts and metrics on an identical validation slice.
 * [ ] Save and test v2 configuration artifacts with any v2 checkpoint.
 * [ ] Keep v1 as the production fallback until v2 behavior is validated.
@@ -407,5 +498,7 @@ Further reading
 * :doc:`API v2 overview <api_v2>`
 * :doc:`v2 data documentation <data_v2>`
 * :doc:`v2 models documentation <models_v2>`
-* :doc:`v2 training tutorial <tutorials/ptf_V2_example>`
+* :doc:`Forecaster reference <pkg_v2>`
+* :doc:`v2 training and inference vignette <tutorials/ptf_V2_example>`
+* :doc:`TSLib vignette <tutorials/tslib_v2_example>`
 * `v2 development issue <https://github.com/sktime/pytorch-forecasting/issues/1736>`_
