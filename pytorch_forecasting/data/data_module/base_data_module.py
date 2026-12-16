@@ -31,6 +31,31 @@ from pytorch_forecasting.utils._validation import _check_fractions, _check_type
 
 NORMALIZER = TorchNormalizer | EncoderNormalizer | NaNLabelEncoder
 
+
+def _series_split_sizes(n_series: int, fractions: tuple[float, ...]) -> list[int]:
+    """Series counts for train, validation and test.
+
+    A series is counted once. ``int(fraction * n_series)`` is zero when only
+    a few series are available, which used to leave validation empty or copy
+    one series into a later split. A positive fraction gets a series first
+    if any remain. With three fractions, series still left over stay in test.
+    """
+    sizes = [int(fraction * n_series) for fraction in fractions]
+    left = n_series - sum(sizes)
+    for idx, fraction in enumerate(fractions):
+        if left <= 0:
+            break
+        if fraction > 0 and sizes[idx] == 0:
+            sizes[idx] = 1
+            left -= 1
+    if len(fractions) >= 3:
+        sizes[-1] += left
+        return sizes
+    train = sizes[0] if sizes else 0
+    validation = sizes[1] if len(sizes) > 1 else 0
+    return [train, validation, left]
+
+
 _WRAP_HINT = "Wrap the data frame first, e.g. TimeSeries(df, time=..., target=...)."
 
 _EXPERIMENTAL_WARNING = (
@@ -59,7 +84,9 @@ class BaseTimeSeriesDataModule(LightningDataModule):
     num_workers : int, default=0
         Worker count for all dataloaders.
     train_val_test_split : tuple of float, default=(0.7, 0.15, 0.15)
-        Fractions of series that go to the train, validation and test split.
+        Fractions of series for the train, validation and test split.
+        Each series goes to one split. A split is left empty when there
+        are not enough series for its fraction.
     add_relative_time_idx : bool, default=False
         Whether to add a relative time index feature.
     """
@@ -294,27 +321,39 @@ class BaseTimeSeriesDataModule(LightningDataModule):
         """
 
     def _ensure_split(self):
-        """Compute train/val/test series indices once and cache them."""
+        """Compute train/val/test series indices once and cache them.
+
+        The order of series is fixed, so building another module on the same
+        data produces the same split.
+        """
         if hasattr(self, "_split_indices"):
             return
 
         total_series = len(self.time_series)
-        self._split_indices = torch.randperm(total_series)
+        generator = torch.Generator()
+        generator.manual_seed(0)
+        self._split_indices = torch.randperm(total_series, generator=generator)
 
-        if total_series == 1:
-            self._train_indices = self._split_indices
-            self._val_indices = self._split_indices
-            self._test_indices = self._split_indices
-        elif total_series == 2:
-            self._train_indices = self._split_indices[:1]
-            self._val_indices = self._split_indices[1:]
-            self._test_indices = self._split_indices[1:]
-        else:
-            train_size = int(self.train_val_test_split[0] * total_series)
-            val_size = int(self.train_val_test_split[1] * total_series)
-            self._train_indices = self._split_indices[:train_size]
-            self._val_indices = self._split_indices[train_size : train_size + val_size]
-            self._test_indices = self._split_indices[train_size + val_size :]
+        fractions = tuple(self.train_val_test_split)
+        sizes = _series_split_sizes(total_series, fractions)
+        train_end = sizes[0]
+        val_end = train_end + sizes[1]
+        self._train_indices = self._split_indices[:train_end]
+        self._val_indices = self._split_indices[train_end:val_end]
+        self._test_indices = self._split_indices[val_end : val_end + sizes[2]]
+
+        missing = []
+        split_names = ("train", "validation", "test")
+        for name, fraction, size in zip(split_names, fractions, sizes):
+            if fraction > 0 and size == 0:
+                missing.append(name)
+        if missing:
+            warn(
+                f"{total_series} series cannot fill {', '.join(missing)} "
+                "without reusing a series, so those splits are left empty.",
+                UserWarning,
+                stacklevel=2,
+            )
 
     def setup(self, stage: str | None = None):
         """Prepare the datasets for training, validation, testing, or prediction.
