@@ -171,6 +171,44 @@ def test_interpretation(model, dataloaders_with_covariates):
     model.plot_interpretation(raw_predictions.x, raw_predictions.output, idx=0)
 
 
+@pytest.mark.skipif(
+    not _check_soft_dependencies("matplotlib", severity="none"),
+    reason="skip test if required package matplotlib not installed",
+)
+def test_log_interpretation():
+    from unittest.mock import MagicMock
+
+    model = MagicMock(spec=NHiTS)
+    model.training = False
+    model.log_interval = 1
+    model.global_step = 0
+    model._logger_supports = lambda method: True
+
+    mock_logger = MagicMock()
+    model.logger = mock_logger
+
+    func = NHiTS.log_interpretation
+
+    # Single-target (single figure): add_figure should be called exactly once
+    mock_fig = MagicMock()
+    model.plot_interpretation = MagicMock(return_value=mock_fig)
+    func(model, {}, {}, batch_idx=0)
+    assert mock_logger.experiment.add_figure.call_count == 1
+    call_args = mock_logger.experiment.add_figure.call_args[0]
+    assert call_args[1] is mock_fig
+
+    # Multi-target (list of figures): add_figure should be called once per target
+    mock_logger.experiment.add_figure.reset_mock()
+    mock_figs = [MagicMock(), MagicMock()]
+    model.plot_interpretation = MagicMock(return_value=mock_figs)
+    model.target_names = ["target_0", "target_1"]
+    func(model, {}, {}, batch_idx=0)
+    assert mock_logger.experiment.add_figure.call_count == 2
+    for idx, call in enumerate(mock_logger.experiment.add_figure.call_args_list):
+        assert mock_figs[idx] is call[0][1]
+        assert f"target_{idx}" in call[0][0]
+
+
 # Bug when max_prediction_length=1 #1571
 @pytest.mark.parametrize("max_prediction_length", [1, 5])
 def test_prediction_length(max_prediction_length: int):
