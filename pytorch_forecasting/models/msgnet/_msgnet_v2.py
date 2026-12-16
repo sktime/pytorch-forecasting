@@ -4,13 +4,9 @@ import torch
 import torch.nn as nn
 from torch.optim import Optimizer
 
+from pytorch_forecasting.layers import DataEmbedding, Predict, ScaleGraphBlock
 from pytorch_forecasting.metrics import QuantileLoss
 from pytorch_forecasting.models.base._tslib_base_model_v2 import TslibBaseModel
-from pytorch_forecasting.models.msgnet.sub_modules import (
-    DataEmbedding,
-    Predict,
-    ScaleGraphBlock,
-)
 
 
 class MSGNet(TslibBaseModel):
