@@ -631,3 +631,16 @@ def test_composite_metric_immutability():
     assert base is not rscaled
     assert base._weights == original_weights
     assert rscaled._weights == [w * 3.0 for w in original_weights]
+
+
+def test_TweedieLoss_p1_matches_PoissonLoss():
+    from pytorch_forecasting.metrics import PoissonLoss, TweedieLoss
+
+    y_pred = torch.tensor([[0.1, 0.5, -0.3], [1.2, -0.7, 0.0]])
+    y_true = torch.tensor([[1.0, 2.0, 0.5], [3.0, 0.0, 1.0]])
+
+    tweedie = TweedieLoss(p=1.0).loss(y_pred, y_true)
+    poisson = PoissonLoss().loss(y_pred, y_true)
+
+    assert torch.isfinite(tweedie).all()
+    assert torch.allclose(tweedie, poisson)
