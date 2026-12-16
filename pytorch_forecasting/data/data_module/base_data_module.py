@@ -61,6 +61,8 @@ class BaseTimeSeriesDataModule(LightningDataModule):
         Worker count for all dataloaders.
     train_val_test_split : tuple of float, default=(0.7, 0.15, 0.15)
         Fractions of series that go to the train, validation and test split.
+    random_state : int, optional, default=None
+        Seed for the train, validation and test series split.
     add_relative_time_idx : bool, default=False
         Whether to add a relative time index feature.
     """
@@ -76,6 +78,7 @@ class BaseTimeSeriesDataModule(LightningDataModule):
         batch_size: int = 32,
         num_workers: int = 0,
         train_val_test_split: tuple[float, float, float] = (0.7, 0.15, 0.15),
+        random_state: int | None = None,
         add_relative_time_idx: bool = False,
     ):
         super().__init__()
@@ -85,6 +88,7 @@ class BaseTimeSeriesDataModule(LightningDataModule):
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.train_val_test_split = train_val_test_split
+        self.random_state = random_state
         self.add_relative_time_idx = add_relative_time_idx
 
         self._validate_init_params()
@@ -473,7 +477,10 @@ class BaseTimeSeriesDataModule(LightningDataModule):
             return
 
         total_series = len(self.time_series)
-        self._split_indices = torch.randperm(total_series)
+        generator = None
+        if self.random_state is not None:
+            generator = torch.Generator().manual_seed(self.random_state)
+        self._split_indices = torch.randperm(total_series, generator=generator)
 
         if total_series == 1:
             self._train_indices = self._split_indices
