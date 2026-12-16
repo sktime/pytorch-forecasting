@@ -608,6 +608,57 @@ def test_QuantileLoss_to_prediction_fallback():
     assert torch.equal(result_2d, y_pred_2d)
 
 
+@pytest.mark.parametrize(
+    ("quantiles", "y_pred_shape", "target_shape", "check_forward"),
+    [
+        (None, (4, 3, 1), (4, 3), True),
+        ([0.5], (4, 3, 7), (4, 3), True),
+        (None, (7, 7), (7, 7), True),
+        (None, (1, 3, 7), (4, 3), True),
+        (None, (4, 2, 7), (4, 3), True),
+        (None, (4, 1), (4,), False),
+    ],
+)
+def test_QuantileLoss_shape_validation_errors(
+    quantiles, y_pred_shape, target_shape, check_forward
+):
+    """Test QuantileLoss.loss rejects mismatched or broadcasting-prone shapes."""
+    loss_fn = QuantileLoss(quantiles=quantiles)
+    y_pred = torch.zeros(*y_pred_shape)
+    target = torch.ones(*target_shape)
+
+    with pytest.raises(ValueError, match="y_pred"):
+        loss_fn.loss(y_pred, target)
+
+    if check_forward:
+        with pytest.raises(ValueError, match="y_pred"):
+            loss_fn(y_pred, target)
+
+
+@pytest.mark.parametrize(
+    ("quantiles", "y_pred_shape", "target_shape", "check_forward"),
+    [
+        (None, (4, 7), (4,), False),
+        (None, (4, 3, 7), (4, 3), True),
+        ([0.5], (4, 3, 1), (4, 3), True),
+    ],
+)
+def test_QuantileLoss_valid_shapes(
+    quantiles, y_pred_shape, target_shape, check_forward
+):
+    """Test QuantileLoss.loss and forward accept matching 2D/1D and 3D/2D shapes."""
+    loss_fn = QuantileLoss(quantiles=quantiles)
+    y_pred = torch.zeros(*y_pred_shape)
+    target = torch.ones(*target_shape)
+
+    losses = loss_fn.loss(y_pred, target)
+    assert losses.shape == y_pred_shape
+
+    if check_forward:
+        value = loss_fn(y_pred, target)
+        assert value.ndim == 0
+
+
 def test_composite_metric_immutability():
     metric1 = SMAPE()
     metric2 = MAE()

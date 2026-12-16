@@ -35,6 +35,19 @@ class QuantileLoss(MultiHorizonMetric):
 
     def loss(self, y_pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         # calculate quantile loss
+        n_quantiles = len(self.quantiles)
+        if y_pred.ndim != target.ndim + 1 or y_pred.shape[:-1] != target.shape:
+            raise ValueError(
+                f"Expected `y_pred` to have shape {(*target.shape, n_quantiles)} "
+                f"matching `target` shape {tuple(target.shape)} with a trailing "
+                f"quantile dimension of size {n_quantiles}, got {tuple(y_pred.shape)}."
+            )
+        if y_pred.shape[-1] != n_quantiles:
+            raise ValueError(
+                f"Expected last dimension of `y_pred` to match number of quantiles "
+                f"({n_quantiles}), got {y_pred.shape[-1]} "
+                f"(y_pred shape: {tuple(y_pred.shape)})."
+            )
         target = target.unsqueeze(-1)
         errors = target - y_pred
         q = torch.as_tensor(
