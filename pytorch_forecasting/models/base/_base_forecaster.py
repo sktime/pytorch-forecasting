@@ -340,10 +340,18 @@ class BaseForecaster(_BasePtObject_v2):
             **kwargs,
         )
         if mode != "raw":
-            predictions = dm.to_timeseries(
-                predictions["prediction"],
-                info={k: v for k, v in predictions.items() if k != "prediction"},
-                label_targets=mode == "prediction",
+            cols = dm.prediction_columns(predictions["prediction"])
+            info = {k: v for k, v in predictions.items() if k != "prediction"}
+            extra = cols["extra"]
+            if info.pop("y", None) is not None:
+                extra.update(cols["actuals"])
+            predictions = TimeSeries.from_tensors(
+                {"y": cols["y"], "t": cols["t"]},
+                time=cols["time"],
+                metadata=data.get_metadata(),
+                groups=cols["groups"],
+                info=info,
+                extra=extra,
             )
 
         if output_dir:

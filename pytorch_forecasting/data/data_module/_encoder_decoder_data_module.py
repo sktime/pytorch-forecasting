@@ -492,7 +492,7 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
 
         return target, target_original
 
-    def inverse_transform_target(
+    def _inverse_transform_target(
         self,
         y: torch.Tensor | list[torch.Tensor],
         windows: list[tuple[int, int, int, int]],

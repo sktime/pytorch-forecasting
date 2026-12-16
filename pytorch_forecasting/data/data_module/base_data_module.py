@@ -236,7 +236,7 @@ class BaseTimeSeriesDataModule(LightningDataModule):
         """Prepare metadata for model initialisation."""
 
     @abstractmethod
-    def inverse_transform_target(
+    def _inverse_transform_target(
         self,
         y: torch.Tensor | list[torch.Tensor],
         windows: list[tuple[int, int, int, int]],
@@ -258,13 +258,8 @@ class BaseTimeSeriesDataModule(LightningDataModule):
             ``y`` in the space of the original target, same shape as input.
         """
 
-    def to_timeseries(
-        self,
-        prediction: torch.Tensor | list[torch.Tensor],
-        info: dict | None = None,
-        label_targets: bool = True,
-    ) -> TimeSeries:
-        """Predictions on ``predict_windows`` as a ``TimeSeries``.
+    def prediction_columns(self, prediction: torch.Tensor | list[torch.Tensor]) -> dict:
+        """Columns of the predictions on ``predict_windows``.
 
         Parameters
         ----------
@@ -272,21 +267,22 @@ class BaseTimeSeriesDataModule(LightningDataModule):
             Model output of shape ``(n_windows, prediction_length, ...)``, one
             entry per target if there are several targets, aligned with
             ``predict_windows``.
-        info : dict, optional
-            Other outputs of the prediction. ``"y"``, if present, is replaced by
-            one ``<target>_actual`` column per target. The rest is stored as
-            ``info`` on the result.
-        label_targets : bool, default=True
-            Name the output columns after the targets, else ``y0, y1, ...``.
 
         Returns
         -------
-        TimeSeries
-            One row per forecast step, in the space of the original target, with
-            the group and time columns of the data, one column per output,
-            ``<time>_origin`` (the last encoder time of the window) and the
-            actual columns. The origin and actual columns are not part of the
-            schema.
+        dict
+            One entry per forecast step in each column, with keys
+
+            * ``"y"`` : tensor of shape ``(n_steps, n_outputs)``, the outputs in
+              the space of the original target.
+            * ``"time"`` : name of the time column of the data.
+            * ``"t"`` : time of each step.
+            * ``"groups"`` : dict mapping each group column of the data to its
+              values.
+            * ``"extra"`` : dict with ``<time>_origin``, the last encoder time
+              of the window.
+            * ``"actuals"`` : dict with one ``<target>_actual`` column per
+              target, the raw target.
 
         Raises
         ------
@@ -301,29 +297,23 @@ class BaseTimeSeriesDataModule(LightningDataModule):
                 f"{len(windows)}, one per predict window."
             )
 
-        y = self.inverse_transform_target(prediction, windows)
+        y = self._inverse_transform_target(prediction, windows)
         if isinstance(y, (list, tuple)):
             y = torch.stack(list(y), dim=2)
         y = y.reshape(y.shape[0] * y.shape[1], -1)
 
         data = self.time_series
-        metadata = data.get_metadata()
+        time = data._time
         groups, times, origins, y_true = self._window_rows(windows)
-        extra = {f"{data._time}_origin": origins}
-
-        info = dict(info or {})
-        if info.pop("y", None) is not None:
-            for i, col in enumerate(metadata["cols"]["y"]):
-                extra[f"{col}_actual"] = y_true[:, i]
-
-        return TimeSeries.from_tensors(
-            {"y": y, "t": times},
-            time=data._time,
-            metadata=metadata if label_targets else None,
-            groups=groups,
-            info=info,
-            extra=extra,
-        )
+        targets = data.get_metadata()["cols"]["y"]
+        return {
+            "y": y,
+            "time": time,
+            "t": times,
+            "groups": groups,
+            "extra": {f"{time}_origin": origins},
+            "actuals": {f"{c}_actual": y_true[:, i] for i, c in enumerate(targets)},
+        }
 
     def _window_rows(self, windows: list) -> tuple:
         """Group values, time, origin and raw target of each forecast step.
