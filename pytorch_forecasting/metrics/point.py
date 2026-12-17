@@ -196,7 +196,7 @@ class MASE(MultiHorizonMetric):
 
         Args:
             y_pred (Dict[str, torch.Tensor]): network output
-            target (Tuple[Union[torch.Tensor, rnn.PackedSequence], torch.Tensor]): tuple of actual values and weights
+            target: Tensor or PackedSequence of actual values, optionally paired with weights.
             encoder_target (Union[torch.Tensor, rnn.PackedSequence]): historic actual values
             encoder_lengths (torch.Tensor): optional encoder lengths, not necessary if encoder_target
                 is rnn.PackedSequence. Assumed encoder_target is torch.Tensor
@@ -205,7 +205,9 @@ class MASE(MultiHorizonMetric):
             torch.Tensor: loss as a single number for backpropagation
         """  # noqa: E501
         # unpack weight
-        if isinstance(target, list | tuple):
+        if isinstance(target, list | tuple) and not isinstance(
+            target, rnn.PackedSequence
+        ):
             weight = target[1]
             target = target[0]
         else:
