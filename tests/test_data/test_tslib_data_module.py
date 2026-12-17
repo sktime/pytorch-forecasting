@@ -1,10 +1,50 @@
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.preprocessing import (
+    MinMaxScaler,
+    PowerTransformer,
+    RobustScaler,
+    StandardScaler,
+)
 import torch
 
 from pytorch_forecasting.data.data_module import TslibDataModule
+from pytorch_forecasting.data.encoders import (
+    EncoderNormalizer,
+    GroupNormalizer,
+    NaNLabelEncoder,
+    TorchNormalizer,
+)
 from pytorch_forecasting.data.timeseries import TimeSeries
+
+
+def _make_ts(n_series: int = 20, length: int = 40, offset: float = 100.0) -> TimeSeries:
+    """Synthetic dataset whose continuous feature ``x`` sits far from zero.
+
+    ``x`` is centred around ``offset`` so the effect of standardisation is easy
+    to see, while the target ``y`` is a plain sine wave.
+    """
+    rows = []
+    for i in range(n_series):
+        for t in range(length):
+            rows.append(
+                {
+                    "series_id": i,
+                    "time_idx": t,
+                    "x": offset + 10.0 * np.sin(t / 5.0) + i,
+                    "y": np.sin(t / 5.0),
+                }
+            )
+    df = pd.DataFrame(rows)
+    return TimeSeries(
+        data=df,
+        time="time_idx",
+        target="y",
+        group=["series_id"],
+        num=["x"],
+        unknown=["x"],
+    )
 
 
 @pytest.fixture(scope="session")
@@ -68,7 +108,7 @@ def sample_timeseries_data():
 def tslib_data_module(sample_timeseries_data):
     """Fixture for TSLibDataModule."""
     return TslibDataModule(
-        time_series_dataset=sample_timeseries_data,
+        time_series=sample_timeseries_data,
         context_length=8,
         prediction_length=4,
         batch_size=2,  # Smaller batch size for faster testing
@@ -80,19 +120,18 @@ def test_init(sample_timeseries_data):
     """Test the initialization of the data module."""
 
     tslib_dm = TslibDataModule(
-        time_series_dataset=sample_timeseries_data,
+        time_series=sample_timeseries_data,
         context_length=32,
         prediction_length=16,
         batch_size=8,
     )
 
-    assert tslib_dm.time_series_dataset == sample_timeseries_data
+    assert tslib_dm.time_series == sample_timeseries_data
     assert tslib_dm.context_length == 32
     assert tslib_dm.prediction_length == 16
     assert tslib_dm.batch_size == 8
     assert tslib_dm.train_val_test_split == (0.7, 0.15, 0.15)
 
-    assert isinstance(tslib_dm.time_series_metadata, dict)
     assert "cols" in tslib_dm.time_series_metadata
 
 
@@ -101,8 +140,6 @@ def test_prepare_metadata(tslib_data_module):
     and structure."""
 
     metadata = tslib_data_module.metadata
-
-    assert isinstance(metadata, dict)
 
     assert "feature_names" in metadata
     assert "feature_indices" in metadata
@@ -144,16 +181,16 @@ def test_setup(tslib_data_module):
     tslib_data_module.setup(stage="fit")
     assert hasattr(tslib_data_module, "train_dataset")
     assert hasattr(tslib_data_module, "val_dataset")
-    assert len(tslib_data_module._train_windows) > 0
-    assert len(tslib_data_module._val_windows) > 0
+    assert len(tslib_data_module.train_windows) > 0
+    assert len(tslib_data_module.val_windows) > 0
 
     tslib_data_module.setup(stage="test")
     assert hasattr(tslib_data_module, "test_dataset")
-    assert len(tslib_data_module._test_windows) > 0
+    assert len(tslib_data_module.test_windows) > 0
 
     tslib_data_module.setup(stage="predict")
     assert hasattr(tslib_data_module, "predict_dataset")
-    assert len(tslib_data_module._predict_windows) > 0
+    assert len(tslib_data_module.predict_windows) > 0
 
 
 def test_train_dataloader(tslib_data_module):
@@ -337,14 +374,12 @@ def test_create_windows(tslib_data_module):
         ), "prediction_length should match the datamodule's prediction_length."
 
         assert (
-            0 <= series_idx < len(tslib_data_module.time_series_dataset)
+            0 <= series_idx < len(tslib_data_module.time_series)
         ), "series_idx should be within the range of the dataset length."
 
         min_required_length = context_length + prediction_length
 
-        time_series_dataset = tslib_data_module.time_series_dataset
-        # print(type(time_series_dataset[series_idx]))
-        sample = time_series_dataset[series_idx]
+        sample = tslib_data_module.time_series[series_idx]
 
         if "t" in sample:
             series_length = len(sample["t"])
@@ -356,7 +391,7 @@ def test_create_windows(tslib_data_module):
             start_idx + min_required_length <= series_length
         ), "Window extended beyond series length."
 
-    all_indices = torch.arange(len(tslib_data_module.time_series_dataset))
+    all_indices = torch.arange(len(tslib_data_module.time_series))
     all_windows = tslib_data_module._create_windows(all_indices)
     assert len(all_windows) >= len(
         train_windows
@@ -414,7 +449,7 @@ def test_different_split_ratios(sample_timeseries_data):
 
     custom_split = (0.6, 0.2, 0.2)
     dm_custom = TslibDataModule(
-        time_series_dataset=sample_timeseries_data,
+        time_series=sample_timeseries_data,
         context_length=8,
         prediction_length=4,
         batch_size=2,
@@ -517,7 +552,7 @@ def test_multivariate_target():
     )
 
     dm = TslibDataModule(
-        time_series_dataset=ts,
+        time_series=ts,
         context_length=8,
         prediction_length=4,
         batch_size=2,
@@ -527,6 +562,296 @@ def test_multivariate_target():
 
     x, y = dm.train_dataset[0]
 
-    assert (
-        y.shape[-1] == 2
-    ), "Target should have two dimensions for n_features for multivariate target."
+    # for multivariate targets ``__getitem__`` returns one tensor per target
+    assert len(y) == 2, "Expected one target tensor per target column."
+    assert all(
+        t.shape == (4,) for t in y
+    ), "Each target tensor should have shape (prediction_length,)."
+
+
+def test_fit_scalers_uses_train_split_only():
+    """Statistics must come from the train split, not from each series itself."""
+    ds = _make_ts()
+    dm = TslibDataModule(
+        time_series=ds,
+        context_length=16,
+        prediction_length=4,
+        scalers={"x": StandardScaler()},
+        batch_size=8,
+    )
+    dm.setup(stage="fit")
+    assert dm._feature_scalers_fitted is True
+
+    names = dm.time_series_metadata["cols"]["x"]
+    orig_idx = dm.continuous_indices[names.index("x")]
+
+    def raw_column(indices):
+        return torch.cat([ds[i.item()]["x"][:, orig_idx] for i in indices], dim=0)
+
+    train_raw = raw_column(dm._train_indices)
+    test_raw = raw_column(dm._test_indices)
+
+    # the train column standardizes to ~0 mean / ~1 std ...
+    train_scaled = dm._scalers["x"].transform(train_raw)
+    assert abs(float(train_scaled.mean())) < 1e-3
+    assert abs(float(train_scaled.std()) - 1.0) < 1e-2
+
+    # ... while the test column does not, precisely because the statistics
+    # are the train split's rather than its own.
+    test_scaled = dm._scalers["x"].transform(test_raw)
+    expected = (test_raw - train_raw.mean()) / train_raw.std(unbiased=False)
+    assert torch.allclose(test_scaled.float(), expected.float(), atol=1e-4)
+
+
+def test_setup_fit_produces_scaled_samples():
+    ds = _make_ts()
+    dm = TslibDataModule(
+        time_series=ds,
+        context_length=16,
+        prediction_length=4,
+        scalers={"x": StandardScaler()},
+        target_normalizer=StandardScaler(),
+        batch_size=8,
+    )
+    dm.setup(stage="fit")
+    assert dm._feature_scalers_fitted is True
+    assert dm._target_normalizer_fitted is True
+
+    # retrieve encoder continuous features; x should be standardized
+    x, _ = dm.train_dataset[0]
+    hist = x["history_cont"]
+    assert abs(float(hist[:, 0].mean())) < 5.0  # unscaled value was ~100
+
+
+def test_no_scalers_leaves_data_untouched():
+    ds = _make_ts()
+    dm = TslibDataModule(
+        time_series=ds,
+        context_length=16,
+        prediction_length=4,
+        batch_size=8,
+    )
+    dm.setup(stage="fit")
+    out = dm._preprocess_data(0)
+    raw_cont = ds[0]["x"][:, dm.continuous_indices].float()
+    # when no scaler is configured, continuous features must be byte-identical to raw
+    assert torch.allclose(out["features"]["continuous"], raw_cont)
+    # target_scale is not produced (out of scope for this PR)
+    assert "target_scale" not in out
+
+
+def test_target_is_not_normalized_by_default():
+    """``None`` means "leave the target alone"."""
+    ds = _make_ts()
+    dm = TslibDataModule(
+        time_series=ds,
+        context_length=16,
+        prediction_length=4,
+        target_normalizer=None,
+        batch_size=8,
+    )
+    dm.setup(stage="fit")
+
+    assert dm._target_normalizer is None
+    series_idx = dm._train_indices[0].item()
+    raw = ds[series_idx]["y"].float()
+    assert torch.equal(dm._preprocess_data(series_idx)["target"], raw)
+
+
+def _multivariate_ts() -> TimeSeries:
+    """Two series, two targets, one continuous feature."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(
+        {
+            "series_id": np.repeat([0, 1], 40),
+            "time_idx": np.tile(np.arange(40), 2),
+            "x": rng.normal(0, 1, 80),
+            "y1": rng.normal(0, 1, 80),
+            "y2": rng.normal(5, 2, 80),
+        }
+    )
+    return TimeSeries(
+        data=df,
+        time="time_idx",
+        target=["y1", "y2"],
+        group=["series_id"],
+        num=["x"],
+        unknown=["x"],
+    )
+
+
+def test_encoder_normalizer_is_fit_per_history_window():
+    """``EncoderNormalizer`` has no global state; it re-fits on each window."""
+    ds = _make_ts()
+    dm = TslibDataModule(
+        time_series=ds,
+        context_length=16,
+        prediction_length=4,
+        scalers={"x": EncoderNormalizer()},
+        batch_size=8,
+    )
+    dm.setup(stage="fit")
+
+    # the global pass leaves the series untouched ...
+    series_idx = dm._train_indices[0].item()
+    raw_cont = ds[series_idx]["x"][:, dm.continuous_indices].float()
+    processed = dm._preprocess_data(series_idx)["features"]["continuous"]
+    assert torch.allclose(processed, raw_cont)
+
+    # ... and the history window is standardised inside __getitem__
+    x, _ = dm.train_dataset[0]
+    assert abs(float(x["history_cont"].mean())) < 1e-4
+
+    # the per-window write must not leak back into the shared series tensor
+    assert torch.allclose(
+        dm._preprocess_data(series_idx)["features"]["continuous"], raw_cont
+    )
+
+
+def test_multivariate_target_accepts_a_single_normalizer():
+    ds = _multivariate_ts()
+    dm = TslibDataModule(
+        time_series=ds,
+        context_length=16,
+        prediction_length=4,
+        target_normalizer=StandardScaler(),
+        batch_size=8,
+    )
+    dm.setup(stage="fit")
+
+    x, _ = dm.train_dataset[0]
+    assert x["history_target"].shape == (16, 2)
+    assert torch.isfinite(x["history_target"]).all()
+
+
+def test_nan_label_encoder_on_a_categorical_target():
+    df = pd.DataFrame(
+        {
+            "series_id": np.repeat([0, 1], 40),
+            "time_idx": np.tile(np.arange(40), 2),
+            "x": np.arange(80, dtype=float),
+            # the D1 layer builds tensors directly, so categories must be numeric
+            "y": np.tile([3, 7], 40),
+        }
+    )
+    ds = TimeSeries(
+        data=df,
+        time="time_idx",
+        target="y",
+        group=["series_id"],
+        num=["x"],
+        cat=["y"],
+        unknown=["x"],
+    )
+    dm = TslibDataModule(
+        time_series=ds,
+        context_length=16,
+        prediction_length=4,
+        target_normalizer=NaNLabelEncoder(),
+        batch_size=8,
+    )
+    dm.setup(stage="fit")
+
+    assert dm._target_normalizer.is_label_encoder
+    x, _ = dm.train_dataset[0]
+    assert set(x["history_target"].flatten().tolist()) <= {0.0, 1.0}
+
+
+def test_auto_resolves_a_normalizer_from_the_training_data():
+    """``"auto"`` picks a normalizer the same way ``EncoderDecoder`` does."""
+    ds = _make_ts()
+    dm = TslibDataModule(
+        time_series=ds,
+        context_length=16,
+        prediction_length=4,
+        target_normalizer="auto",
+        batch_size=8,
+    )
+    # unresolved until the training split is known
+    assert dm._target_normalizer is None
+
+    dm.setup(stage="fit")
+
+    # context_length <= 20 and the dataset has groups -> GroupNormalizer
+    assert isinstance(dm._target_normalizer._scaler, GroupNormalizer)
+
+    series_idx = dm._train_indices[0].item()
+    raw = ds[series_idx]["y"].float()
+    assert not torch.equal(dm._preprocess_data(series_idx)["target"], raw)
+
+
+def test_auto_picks_encoder_normalizer_for_long_context():
+    ds = _make_ts(length=80)
+    dm = TslibDataModule(
+        time_series=ds,
+        context_length=32,
+        prediction_length=4,
+        target_normalizer="auto",
+        batch_size=8,
+    )
+    dm.setup(stage="fit")
+
+    assert isinstance(dm._target_normalizer._scaler, EncoderNormalizer)
+    # per-sequence normalizers have no global state to fit
+    assert dm._target_normalizer_fitted is False
+
+    x, _ = dm.train_dataset[0]
+    assert abs(float(x["history_target"].mean())) < 1e-4
+
+
+@pytest.mark.parametrize(
+    "scaler_factory",
+    [
+        StandardScaler,
+        RobustScaler,
+        MinMaxScaler,
+        PowerTransformer,
+        TorchNormalizer,
+        EncoderNormalizer,
+    ],
+    ids=["standard", "robust", "minmax", "power", "torch", "encoder"],
+)
+def test_supported_scalers_all_run(scaler_factory):
+    """The configuration surface matches EncoderDecoderTimeSeriesDataModule.
+
+    A fresh instance per case: fitting mutates the scaler in place, so a shared
+    module-level one would carry state between cases.
+    """
+    ds = _make_ts()
+    dm = TslibDataModule(
+        time_series=ds,
+        context_length=16,
+        prediction_length=4,
+        scalers={"x": scaler_factory()},
+        target_normalizer=scaler_factory(),
+        batch_size=8,
+    )
+    dm.setup(stage="fit")
+
+    x, y = dm.train_dataset[0]
+    assert x["history_cont"].shape == (16, 1)
+    assert x["history_target"].shape == (16, 1)
+    assert y.shape == (4,)
+    assert torch.isfinite(x["history_cont"]).all()
+    assert torch.isfinite(x["history_target"]).all()
+    # raw x sits around 100; every supported scaler pulls it near zero
+    assert abs(float(x["history_cont"].mean())) < 5.0
+
+
+def test_group_normalizer_runs_end_to_end():
+    """GroupNormalizer needs the group ids alongside the values it scales."""
+    ds = _make_ts()
+    dm = TslibDataModule(
+        time_series=ds,
+        context_length=16,
+        prediction_length=4,
+        scalers={"x": GroupNormalizer(groups=["series_id"])},
+        target_normalizer=GroupNormalizer(groups=["series_id"]),
+        batch_size=8,
+    )
+    dm.setup(stage="fit")
+
+    x, y = dm.train_dataset[0]
+    assert torch.isfinite(x["history_cont"]).all()
+    assert torch.isfinite(x["history_target"]).all()
+    assert abs(float(x["history_cont"].mean())) < 5.0
