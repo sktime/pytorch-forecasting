@@ -313,6 +313,8 @@ class TslibDataModule(BaseTimeSeriesDataModule):
         Proportions for train, validation, and test dataset splits.
     collate_fn : Optional[callable], default=None
         Custom collate function for the dataloader.
+    random_state : int, optional, default=None
+        Seed for the train, validation and test series split.
     """  # noqa: E501
 
     def __init__(
@@ -338,6 +340,7 @@ class TslibDataModule(BaseTimeSeriesDataModule):
         num_workers: int = 0,
         train_val_test_split: tuple[float, float, float] = (0.7, 0.15, 0.15),
         collate_fn: Callable | None = None,
+        random_state: int | None = None,
         **kwargs,
     ) -> None:
         self.time_series = time_series
@@ -350,6 +353,7 @@ class TslibDataModule(BaseTimeSeriesDataModule):
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.train_val_test_split = train_val_test_split
+        self.random_state = random_state
         self.scalers = scalers
         self.shuffle = shuffle
         self.window_stride = window_stride
@@ -363,6 +367,7 @@ class TslibDataModule(BaseTimeSeriesDataModule):
             batch_size=self.batch_size,
             num_workers=self.num_workers,
             train_val_test_split=self.train_val_test_split,
+            random_state=self.random_state,
             add_relative_time_idx=self.add_relative_time_idx,
         )
         self._init_kwargs.update(self.kwargs)

@@ -115,6 +115,8 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
         Number of workers for DataLoader.
     train_val_test_split : tuple, default=(0.7, 0.15, 0.15)
         Proportions for train, validation, and test dataset splits.
+    random_state : int, optional, default=None
+        Seed for the train, validation and test series split.
     """
 
     def __init__(
@@ -143,6 +145,7 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
         batch_size: int = 32,
         num_workers: int = 0,
         train_val_test_split: tuple = (0.7, 0.15, 0.15),
+        random_state: int | None = None,
     ):
         self.time_series = time_series
         self.max_encoder_length = max_encoder_length
@@ -161,6 +164,7 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.train_val_test_split = train_val_test_split
+        self.random_state = random_state
 
         self._min_prediction_length = min_prediction_length or max_prediction_length
         self._min_encoder_length = min_encoder_length or max_encoder_length
@@ -178,6 +182,7 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
             batch_size=self.batch_size,
             num_workers=self.num_workers,
             train_val_test_split=self.train_val_test_split,
+            random_state=self.random_state,
             add_relative_time_idx=self.add_relative_time_idx,
         )
 
