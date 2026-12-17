@@ -40,6 +40,33 @@ def test_integration(multiple_dataloaders_with_covariates, tmp_path):
     )
 
 
+@pytest.mark.parametrize("add_nan", [False, True])
+def test_categorical_target_embedding_uses_target_encoder(add_nan):
+    data = pd.DataFrame(
+        {"time_idx": range(6), "group": "g", "label": ["c", "a", "b"] * 2}
+    )
+    dataset = TimeSeriesDataSet(
+        data,
+        time_idx="time_idx",
+        target="label",
+        group_ids=["group"],
+        max_encoder_length=2,
+        max_prediction_length=1,
+        time_varying_unknown_categoricals=["label"],
+        time_varying_known_reals=["time_idx"],
+        categorical_encoders={"label": NaNLabelEncoder(add_nan=not add_nan)},
+        target_normalizer=NaNLabelEncoder(add_nan=True) if add_nan else "auto",
+    )
+    model = TemporalFusionTransformer.from_dataset(dataset, loss=CrossEntropy())
+    classes = dataset.target_normalizer.classes_
+    embedding = model.input_embeddings["label"]
+    assert model.hparams.embedding_labels["label"] == classes
+    assert embedding.num_embeddings == len(classes)
+    assert embedding.padding_idx == (0 if add_nan else None)
+    x, _ = next(iter(dataset.to_dataloader(train=False, batch_size=2)))
+    assert model(x).prediction.shape == (2, 1, len(classes))
+
+
 def test_non_causal_attention(dataloaders_with_covariates, tmp_path):
     _integration(
         dataloaders_with_covariates,
