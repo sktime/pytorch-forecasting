@@ -1162,6 +1162,13 @@ class TimeSeriesDataSet(Dataset):
                     ignore_na=name in self.lagged_variables,
                 )
 
+        # target normalizer is fitted on group columns, which can be encoded
+        # differently from the group ids
+        self._normalizer_groups = {
+            name: data.drop_duplicates(group_name).set_index(group_name)[name].to_dict()
+            for name, group_name in self._group_ids_mapping.items()
+        }
+
         # save special variables
         assert (
             "__time_idx__" not in data.columns
@@ -2144,7 +2151,13 @@ class TimeSeriesDataSet(Dataset):
         else:
             weight = self.data["weight"][idx_slice].clone()
         # get target scale in the form of a list
-        target_scale = self.target_normalizer.get_parameters(groups, self.group_ids)
+        normalizer_groups = [
+            self._normalizer_groups[name][group]
+            for name, group in zip(self.group_ids, groups.tolist())
+        ]
+        target_scale = self.target_normalizer.get_parameters(
+            normalizer_groups, self.group_ids
+        )
         if not isinstance(self.target_normalizer, MultiNormalizer):
             target_scale = [target_scale]
 
