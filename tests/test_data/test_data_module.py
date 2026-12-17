@@ -465,7 +465,9 @@ def test_different_train_val_test_split(sample_timeseries_data):
 
 def test_random_state_parameter_order():
     """Random state follows existing positional parameters."""
-    base_parameters = list(inspect.signature(BaseTimeSeriesDataModule.__init__).parameters)
+    base_parameters = list(
+        inspect.signature(BaseTimeSeriesDataModule.__init__).parameters
+    )
     tslib_parameters = list(inspect.signature(TslibDataModule.__init__).parameters)
 
     assert base_parameters.index("random_state") > base_parameters.index(
