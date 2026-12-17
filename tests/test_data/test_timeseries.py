@@ -380,6 +380,92 @@ def test_new_group_ids(test_data, kwargs):
         pass
 
 
+@pytest.fixture
+def data_with_scaled_groups():
+    """Two group ids, where each series is on a different scale."""
+    data = pd.MultiIndex.from_product(
+        [["A", "B", "C"], ["x", "y"], range(10)],
+        names=["agency", "sku", "time_idx"],
+    ).to_frame(index=False)
+    series = data.groupby(["agency", "sku"]).ngroup()
+    data["volume"] = 2.0**series * (1 + data["time_idx"] / 10)
+    data["sales"] = 10.0 - series + data["time_idx"]
+    return data
+
+
+def _assert_target_scale_reverts_normalization(dataset):
+    x, _ = next(iter(dataset.to_dataloader(train=False, batch_size=len(dataset))))
+    for name, target, scale in zip(
+        dataset.target_names, to_list(x["encoder_target"]), to_list(x["target_scale"])
+    ):
+        normalized = x["encoder_cont"][..., dataset.reals.index(name)]
+        torch.testing.assert_close(
+            normalized * scale[:, [1]] + scale[:, [0]],
+            target,
+            rtol=1e-4,
+            atol=1e-4,
+            check_dtype=False,
+        )
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(target_normalizer=GroupNormalizer(groups=["agency", "sku"])),
+        dict(target_normalizer=GroupNormalizer(groups=["agency"])),
+        dict(target_normalizer=GroupNormalizer(groups=["sku", "agency"])),
+        dict(target_normalizer=GroupNormalizer(groups=["sku"], scale_by_group=True)),
+        dict(
+            target_normalizer=GroupNormalizer(groups=["agency", "sku"]),
+            categorical_encoders=dict(agency=NaNLabelEncoder(add_nan=True)),
+        ),
+        dict(
+            target_normalizer=GroupNormalizer(groups=["agency", "sku"]),
+            categorical_encoders=dict(
+                agency=NaNLabelEncoder().fit(np.array(["0", "A", "B", "C"]))
+            ),
+        ),
+        dict(
+            target=["volume", "sales"],
+            time_varying_unknown_reals=["volume", "sales"],
+            target_normalizer=MultiNormalizer(
+                [GroupNormalizer(groups=["sku"]), TorchNormalizer()]
+            ),
+        ),
+    ],
+)
+def test_group_normalizer_target_scale(data_with_scaled_groups, kwargs):
+    """``target_scale`` must be the scale with which the target was normalized."""
+    defaults = dict(
+        time_idx="time_idx",
+        target="volume",
+        group_ids=["agency", "sku"],
+        max_encoder_length=5,
+        max_prediction_length=2,
+        time_varying_unknown_reals=["volume"],
+    )
+    defaults.update(kwargs)
+    dataset = TimeSeriesDataSet(data_with_scaled_groups, **defaults)
+    _assert_target_scale_reverts_normalization(dataset)
+
+
+def test_group_normalizer_target_scale_new_group(data_with_scaled_groups):
+    """Groups unknown to the normalizer must use its fallback scale."""
+    training = TimeSeriesDataSet(
+        data_with_scaled_groups[lambda x: x.agency != "B"],
+        time_idx="time_idx",
+        target="volume",
+        group_ids=["agency", "sku"],
+        max_encoder_length=5,
+        max_prediction_length=2,
+        time_varying_unknown_reals=["volume"],
+        categorical_encoders=dict(agency=NaNLabelEncoder(add_nan=True)),
+        target_normalizer=GroupNormalizer(groups=["agency", "sku"]),
+    )
+    dataset = TimeSeriesDataSet.from_dataset(training, data_with_scaled_groups)
+    _assert_target_scale_reverts_normalization(dataset)
+
+
 def test_timeseries_columns_naming(test_data):
     with pytest.raises(ValueError):
         TimeSeriesDataSet(
