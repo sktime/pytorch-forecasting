@@ -138,8 +138,10 @@ class RecurrentNetwork(AutoRegressiveBaseModelWithCovariates):
             embedding_paddings: list of indices for embeddings which transform the zero's embedding to a zero vector
             embedding_labels: dictionary mapping (string) indices to list of categorical labels
             output_size (Union[int, List[int]], optional): Number of outputs per time step.
-                Use an integer for a single target or a list with one output size per target.
-                Defaults to 1. ``QuantileLoss`` is unsupported.
+                When constructing the model directly, use an integer for a single target
+                (default 1). For multiple targets, provide one output size per target in a
+                list such as ``[1, 1]``. When ``output_size`` is omitted, ``from_dataset()``
+                infers it for each target. ``QuantileLoss`` is unsupported.
             target (str, optional): Target variable or list of target variables. Defaults to None.
             target_lags (Dict[str, Dict[str, int]]): dictionary of target names mapped to list of time steps by
                 which the variable should be lagged.
