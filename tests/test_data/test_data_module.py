@@ -696,6 +696,25 @@ def test_feature_scaling(sample_timeseries_data, scaler_type):
         dm_with_scale._feature_scalers_fitted = False
 
 
+def test_encoder_feature_scaling_preserves_overlapping_windows():
+    """Scaling one window leaves other windows' encoder inputs unchanged."""
+    dm = EncoderDecoderTimeSeriesDataModule(
+        time_series=make_timeseries(seed=0, num_groups=1, seq_length=8),
+        max_encoder_length=3,
+        max_prediction_length=2,
+        scalers={"cont_feat1": EncoderNormalizer()},
+    )
+    dm.setup("fit")
+
+    first, _ = dm.train_dataset[0]
+    first_encoder = first["encoder_cont"].clone()
+    _ = dm.train_dataset[1]
+
+    torch.testing.assert_close(first["encoder_cont"], first_encoder)
+    reread, _ = dm.train_dataset[0]
+    torch.testing.assert_close(reread["encoder_cont"], first_encoder)
+
+
 def test_group_normalizer_uses_groups():
     """Test that GroupNormalizer produces different scales per group."""
     df = pd.DataFrame(
