@@ -1,3 +1,5 @@
+import inspect
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -10,7 +12,11 @@ from sklearn.preprocessing import (
 import torch
 
 from pytorch_forecasting import GroupNormalizer, MultiNormalizer, NaNLabelEncoder
-from pytorch_forecasting.data.data_module import EncoderDecoderTimeSeriesDataModule
+from pytorch_forecasting.data.data_module import (
+    BaseTimeSeriesDataModule,
+    EncoderDecoderTimeSeriesDataModule,
+    TslibDataModule,
+)
 from pytorch_forecasting.data.encoders import EncoderNormalizer, TorchNormalizer
 from pytorch_forecasting.data.timeseries import TimeSeries
 
@@ -457,6 +463,17 @@ def test_different_train_val_test_split(sample_timeseries_data):
     assert len(dm._test_indices) == total_series - expected_train - expected_val
 
 
+def test_random_state_parameter_order():
+    """Random state follows existing positional parameters."""
+    base_parameters = list(inspect.signature(BaseTimeSeriesDataModule.__init__).parameters)
+    tslib_parameters = list(inspect.signature(TslibDataModule.__init__).parameters)
+
+    assert base_parameters.index("random_state") > base_parameters.index(
+        "add_relative_time_idx"
+    )
+    assert tslib_parameters.index("random_state") > tslib_parameters.index("collate_fn")
+
+
 def test_random_state_reproduces_series_split(sample_timeseries_data):
     """Data modules with the same random state use the same series split."""
     data_modules = [
@@ -476,6 +493,7 @@ def test_random_state_reproduces_series_split(sample_timeseries_data):
         data_modules[1]._ensure_split()
 
     assert data_modules[0]._init_kwargs["random_state"] == 42
+    assert data_modules[0]._split_indices.device.type == "cpu"
     for split in ("_train_indices", "_val_indices", "_test_indices"):
         assert torch.equal(
             getattr(data_modules[0], split), getattr(data_modules[1], split)
