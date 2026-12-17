@@ -15,7 +15,7 @@ from pytorch_forecasting.tests.test_all_estimators import (
     EstimatorPackageConfig,
 )
 from pytorch_forecasting.tests.test_all_v2._test_integration import _integration
-from pytorch_forecasting.tests.test_all_v2.utils import _setup_pkg_and_data
+from pytorch_forecasting.tests.test_all_v2.utils import _setup_forecaster_and_data
 
 # whether to test only estimators from modules that are changed w.r.t. main
 # default is False, can be set to True by pytest --only_changed_modules True flag
@@ -35,19 +35,19 @@ class TestAllPtForecastersV2(EstimatorPackageConfig, EstimatorFixtureGenerator):
 
     def test_integration(
         self,
-        object_pkg,
+        object_forecaster,
         trainer_kwargs,
         tmp_path,
     ):
-        pkg, test_data, dm_cfg = _setup_pkg_and_data(
-            object_pkg, trainer_kwargs, tmp_path
+        forecaster, test_data, dm_cfg = _setup_forecaster_and_data(
+            object_forecaster, trainer_kwargs, tmp_path
         )
 
-        _integration(pkg, test_data, dm_cfg)
+        _integration(forecaster, test_data, dm_cfg)
 
         shutil.rmtree(tmp_path, ignore_errors=True)
 
-    def test_minimal_vignette(self, object_pkg, tmp_path):
+    def test_minimal_vignette(self, object_forecaster, tmp_path):
         """Test minimal fit and predict vignette with all default parameters."""
         frame = pd.DataFrame(
             {
@@ -65,7 +65,7 @@ class TestAllPtForecastersV2(EstimatorPackageConfig, EstimatorFixtureGenerator):
             num=["feature"],
         )
 
-        forecaster = object_pkg()
+        forecaster = object_forecaster()
         trainer = Trainer(
             max_epochs=1,
             limit_train_batches=1,
@@ -85,12 +85,14 @@ class TestAllPtForecastersV2(EstimatorPackageConfig, EstimatorFixtureGenerator):
         assert len(predictions.to_pandas()) > 0
         shutil.rmtree(tmp_path, ignore_errors=True)
 
-    def test_checkpointing(self, object_pkg, trainer_kwargs, tmp_path):
-        """Test that the package can save a checkpoint and reload from it."""
-        pkg, test_data, _ = _setup_pkg_and_data(object_pkg, trainer_kwargs, tmp_path)
+    def test_checkpointing(self, object_forecaster, trainer_kwargs, tmp_path):
+        """Test that the forecaster can save a checkpoint and reload from it."""
+        forecaster, test_data, _ = _setup_forecaster_and_data(
+            object_forecaster, trainer_kwargs, tmp_path
+        )
 
         ckpt_dir = Path(tmp_path) / "checkpoints"
-        best_model_path = pkg.fit(
+        best_model_path = forecaster.fit(
             test_data["train"],
             save_ckpt=True,
             ckpt_dir=ckpt_dir,
@@ -105,22 +107,24 @@ class TestAllPtForecastersV2(EstimatorPackageConfig, EstimatorFixtureGenerator):
             dm_cfg_path.exists()
         ), "datamodule_cfg.pkl was not saved alongside checkpoint"
 
-        pkg_loaded = object_pkg(ckpt_path=best_model_path)
+        forecaster_loaded = object_forecaster(ckpt_path=best_model_path)
 
-        predictions = pkg_loaded.predict(test_data["predict"], mode="prediction")
+        predictions = forecaster_loaded.predict(test_data["predict"], mode="prediction")
 
         assert isinstance(predictions, TimeSeries)
         shutil.rmtree(tmp_path, ignore_errors=True)
 
-    def test_predict_modes(self, object_pkg, trainer_kwargs, tmp_path):
+    def test_predict_modes(self, object_forecaster, trainer_kwargs, tmp_path):
         """Test different prediction modes and return_info."""
-        pkg, test_data, _ = _setup_pkg_and_data(object_pkg, trainer_kwargs, tmp_path)
+        forecaster, test_data, _ = _setup_forecaster_and_data(
+            object_forecaster, trainer_kwargs, tmp_path
+        )
 
-        pkg.fit(test_data["train"], save_ckpt=False)
+        forecaster.fit(test_data["train"], save_ckpt=False)
         predict_data = test_data["predict"]
 
         # mode="raw"
-        raw_out = pkg.predict(predict_data, mode="raw")
+        raw_out = forecaster.predict(predict_data, mode="raw")
         raw_pred_tensor = raw_out["prediction"]
         assert any(isinstance(v, torch.Tensor) for v in raw_out.values())
         assert (
@@ -130,7 +134,7 @@ class TestAllPtForecastersV2(EstimatorPackageConfig, EstimatorFixtureGenerator):
         n_windows, pred_len = raw_pred_tensor.shape[:2]
 
         for mode in ("quantiles", "prediction"):
-            out = pkg.predict(predict_data, mode=mode)
+            out = forecaster.predict(predict_data, mode=mode)
             assert isinstance(out, TimeSeries), f"{mode}: got {type(out)}"
             assert out.metadata.is_prediction
             df = out.to_pandas()
@@ -144,7 +148,7 @@ class TestAllPtForecastersV2(EstimatorPackageConfig, EstimatorFixtureGenerator):
             assert (first_window["_time_idx"].diff().dropna() == 1).all()
 
         return_info_keys = ["index", "x"]
-        info_out = pkg.predict(
+        info_out = forecaster.predict(
             predict_data, mode="prediction", return_info=return_info_keys
         )
 
@@ -156,8 +160,8 @@ class TestAllPtForecastersV2(EstimatorPackageConfig, EstimatorFixtureGenerator):
 
         shutil.rmtree(tmp_path, ignore_errors=True)
 
-    def test_pkg_linkage(self, object_pkg, object_class):
-        """Test that the package is linked correctly."""
+    def test_forecaster_linkage(self, object_forecaster, object_class):
+        """Test that the forecaster is linked correctly."""
 
         # check naming convention
         class_name = object_class.__name__
@@ -168,9 +172,9 @@ class TestAllPtForecastersV2(EstimatorPackageConfig, EstimatorFixtureGenerator):
             expected_names.add(class_name[:-3] + "Forecaster")
 
         msg = (
-            f"Package class '{object_pkg.__name__}' does not follow the expected "
-            f"naming convention for estimator '{class_name}'. "
+            f"Forecaster class '{object_forecaster.__name__}' does not "
+            f"follow the expected naming convention for estimator '{class_name}'. "
             f"Expected one of: {sorted(expected_names)}."
         )
 
-        assert object_pkg.__name__ in expected_names, msg
+        assert object_forecaster.__name__ in expected_names, msg
