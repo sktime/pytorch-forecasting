@@ -511,6 +511,42 @@ def test_embedding_sizes_from_dataset(overrides, expected):
     assert prediction.shape == (2, 2, model.hparams.output_size)
 
 
+def test_embedding_sizes_with_group_override():
+    data = pd.DataFrame(
+        {
+            "time_idx": list(range(8)) * 2,
+            "item": ["a"] * 8 + ["b"] * 8,
+            "h1": ["no", "yes"] * 8,
+            "h2": ["yes", "no"] * 8,
+            "target": np.arange(16, dtype=float),
+        }
+    )
+    dataset = TimeSeriesDataSet(
+        data,
+        time_idx="time_idx",
+        target="target",
+        group_ids=["item"],
+        static_categoricals=["item"],
+        time_varying_known_categoricals=["h1", "h2"],
+        time_varying_unknown_reals=["target"],
+        max_encoder_length=4,
+        max_prediction_length=2,
+    )
+    model = TemporalFusionTransformer.from_dataset(
+        dataset,
+        time_varying_categoricals_encoder=["holidays"],
+        time_varying_categoricals_decoder=["holidays"],
+        categorical_groups={"holidays": ["h1", "h2"]},
+        embedding_sizes={"holidays": (2, 2)},
+    )
+
+    assert model.hparams.embedding_sizes == {"holidays": (2, 2), "item": (2, 1)}
+    x, _ = next(iter(dataset.to_dataloader(train=False, batch_size=2, num_workers=0)))
+    with torch.no_grad():
+        prediction = model.eval()(x).prediction
+    assert prediction.shape == (2, 2, model.hparams.output_size)
+
+
 def test_no_exogenous_variable():
     data = pd.DataFrame(
         {

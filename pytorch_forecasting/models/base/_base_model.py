@@ -1994,7 +1994,11 @@ class BaseModelWithCovariates(BaseModel):
         embedding_paddings = dataset.dropout_categoricals
         # Preserve caller order and infer sizes for the remaining categories.
         embedding_sizes = dict(kwargs.get("embedding_sizes", {}))
+        groups = kwargs.get("categorical_groups", dataset._variable_groups) or {}
+        grouped = {name for members in groups.values() for name in members}
         for name, labels in embedding_labels.items():
+            if name in grouped:
+                continue
             n_classes = len(labels)
             embedding_sizes.setdefault(name, (n_classes, get_embedding_size(n_classes)))
         kwargs["embedding_sizes"] = embedding_sizes
