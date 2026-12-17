@@ -589,6 +589,21 @@ def test_MASE():
     assert (scaling > 0).all(), "Scaling should be positive"
 
 
+def test_MASE_packed_target():
+    from pytorch_forecasting.metrics import MASE
+
+    encoder = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+    target = torch.tensor([[3.0, 0.0], [5.0, 6.0]])
+    packed = rnn.pack_padded_sequence(
+        target, [1, 2], batch_first=True, enforce_sorted=False
+    )
+    prediction = torch.tensor([[3.0, 99.0], [5.0, 6.0]])
+
+    # Only the padded timestep has a prediction error.
+    loss = MASE()(prediction, packed, encoder_target=encoder)
+    torch.testing.assert_close(loss, torch.tensor(0.0))
+
+
 def test_QuantileLoss_to_prediction_fallback():
     """Test to_prediction selects median when present, nearest quantile otherwise."""
 
