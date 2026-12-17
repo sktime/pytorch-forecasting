@@ -444,3 +444,71 @@ def test_to_pandas_with_future_data(sample_data, future_data):
 
     df = ts.to_pandas()
     assert len(df) == len(sample_data) + len(future_data)
+
+
+def _per_group_frames():
+    return [
+        pd.DataFrame(
+            {
+                "group_id": [k] * 4,
+                "time_idx": np.arange(4),
+                "feature1": np.arange(4) + 10.0 * k,
+                "target_value": np.arange(4) + 100.0 * k,
+            }
+        )
+        for k in range(3)
+    ]
+
+
+def test_getitem_with_non_unique_index():
+    """Rows of a series are selected by position, not by index label."""
+    frames = _per_group_frames()
+    kwargs = dict(
+        time="time_idx", target="target_value", group=["group_id"], num=["feature1"]
+    )
+    expected = TimeSeries(pd.concat(frames, ignore_index=True), **kwargs)
+    # per-group frames concatenated without ``ignore_index`` repeat the labels 0..3
+    ts = TimeSeries(pd.concat(frames), **kwargs)
+
+    assert len(ts) == len(expected) == 3
+    for i in range(len(ts)):
+        sample, ref = ts[i], expected[i]
+        assert sample["y"].shape == (4, 1)
+        torch.testing.assert_close(sample["y"], ref["y"])
+        torch.testing.assert_close(sample["x"], ref["x"])
+        np.testing.assert_array_equal(sample["t"], ref["t"])
+
+
+def test_future_data_with_non_unique_index():
+    """``data_future`` rows are also selected by position."""
+    frames = _per_group_frames()
+    future = [
+        pd.DataFrame(
+            {
+                "group_id": [k] * 2,
+                "time_idx": [4, 5],
+                "feature1": np.arange(2) + 10.0 * k + 4,
+            }
+        )
+        for k in range(3)
+    ]
+    kwargs = dict(
+        time="time_idx",
+        target="target_value",
+        group=["group_id"],
+        num=["feature1"],
+        known=["feature1"],
+    )
+    expected = TimeSeries(
+        pd.concat(frames, ignore_index=True),
+        data_future=pd.concat(future, ignore_index=True),
+        **kwargs,
+    )
+    ts = TimeSeries(pd.concat(frames), data_future=pd.concat(future), **kwargs)
+
+    for i in range(len(ts)):
+        sample, ref = ts[i], expected[i]
+        assert sample["x"].shape == (6, 1)
+        torch.testing.assert_close(sample["x"], ref["x"], equal_nan=True)
+        torch.testing.assert_close(sample["y"], ref["y"], equal_nan=True)
+        np.testing.assert_array_equal(sample["t"], ref["t"])
