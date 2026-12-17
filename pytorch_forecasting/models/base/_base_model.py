@@ -1992,14 +1992,12 @@ class BaseModelWithCovariates(BaseModel):
             if name in dataset.categoricals
         }
         embedding_paddings = dataset.dropout_categoricals
-        # determine embedding sizes based on heuristic
-        embedding_sizes = {
-            name: (len(encoder.classes_), get_embedding_size(len(encoder.classes_)))
-            for name, encoder in dataset._categorical_encoders.items()
-            if name in dataset.categoricals
-        }
-        embedding_sizes.update(kwargs.get("embedding_sizes", {}))
-        kwargs.setdefault("embedding_sizes", embedding_sizes)
+        # Preserve caller order and infer sizes for the remaining categories.
+        embedding_sizes = dict(kwargs.get("embedding_sizes", {}))
+        for name, labels in embedding_labels.items():
+            n_classes = len(labels)
+            embedding_sizes.setdefault(name, (n_classes, get_embedding_size(n_classes)))
+        kwargs["embedding_sizes"] = embedding_sizes
 
         new_kwargs = dict(
             static_categoricals=dataset._static_categoricals,
