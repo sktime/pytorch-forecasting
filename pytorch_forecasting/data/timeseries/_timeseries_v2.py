@@ -4,7 +4,10 @@ Timeseries datatype.
 Beta version, experimental - use for testing but not in production.
 """
 
+from __future__ import annotations
+
 from dataclasses import replace
+from typing import TYPE_CHECKING
 from warnings import warn
 
 import numpy as np
@@ -12,9 +15,13 @@ import pandas as pd
 import torch
 from torch.utils.data import Dataset
 
+from pytorch_forecasting.data._dataframe import accepted_frame_types, get_backend
 from pytorch_forecasting.data._metadata import TimeSeriesMetadata
 from pytorch_forecasting.utils._coerce import _coerce_to_list
 from pytorch_forecasting.utils._validation import _check_column_names, _check_type
+
+if TYPE_CHECKING:
+    import polars as pl
 
 #######################################################################################
 # Disclaimer: This dataset is still work in progress and experimental, please
@@ -28,14 +35,16 @@ from pytorch_forecasting.utils._validation import _check_column_names, _check_ty
 
 
 class TimeSeries(Dataset):
-    """PyTorch Dataset for time series data stored in pandas DataFrame.
+    """PyTorch Dataset for time series data stored in a dataframe.
 
     Parameters
     ----------
-    data : pd.DataFrame
+    data : pd.DataFrame or pl.DataFrame
         data frame with sequence data.
         Column names must all be str, and contain str as referred to below.
-    data_future : pd.DataFrame, optional, default=None
+        pandas and polars DataFrames are both accepted; the backend is
+        auto-detected and the frame is never converted.
+    data_future : pd.DataFrame or pl.DataFrame, optional, default=None
         data frame with future data.
         Column names must all be str, and contain str as referred to below.
         May contain only columns that are in time, group, weight, known, or static.
@@ -102,8 +111,8 @@ class TimeSeries(Dataset):
 
     def __init__(
         self,
-        data: pd.DataFrame,
-        data_future: pd.DataFrame | None = None,
+        data: pd.DataFrame | pl.DataFrame,
+        data_future: pd.DataFrame | pl.DataFrame | None = None,
         time: str | None = None,
         target: str | list[str] | None = None,
         group: list[str] | None = None,
@@ -158,11 +167,12 @@ class TimeSeries(Dataset):
         ]
         if self._group:
             group_arg = self._group[0] if len(self._group) == 1 else self._group
-            self._groups = self.data.groupby(group_arg).groups
+            self._groups = self._backend.group_positions(self.data, group_arg)
             self._group_ids = list(self._groups.keys())
         else:
-            self._groups = {"_single_group": self.data.index}
+            self._groups = {"_single_group": np.arange(self._backend.height(self.data))}
             self._group_ids = ["_single_group"]
+        self._future_groups = None
         # create mapping from group id to index for efficient lookup
         self._group_to_idx = {gid: i for i, gid in enumerate(self._group_ids)}
 
@@ -174,12 +184,25 @@ class TimeSeries(Dataset):
         Raises
         ------
         TypeError
-            If ``data`` or ``data_future`` is not a ``pandas.DataFrame``.
+            If ``data`` or ``data_future`` is not a pandas or polars
+            ``DataFrame``.
         ValueError
             If ``data`` has no columns.
         """
-        _check_type(self.data, pd.DataFrame, "data")
-        _check_type(self.data_future, pd.DataFrame, "data_future", allow_none=True)
+        frame_types = accepted_frame_types()
+        frame_hint = "Pass a pandas.DataFrame or a polars.DataFrame."
+        _check_type(self.data, frame_types, "data", hint=frame_hint)
+        _check_type(
+            self.data_future,
+            frame_types,
+            "data_future",
+            allow_none=True,
+            hint=frame_hint,
+        )
+        self._backend = get_backend(self.data)
+        self._backend_future = (
+            get_backend(self.data_future) if self.data_future is not None else None
+        )
 
         if len(self.data.columns) == 0:
             raise ValueError("`data` has no columns.")
@@ -245,7 +268,7 @@ class TimeSeries(Dataset):
             for col in cols:
                 if col in index_like:
                     continue
-                kind = self.data[col].dtype.kind
+                kind = self._backend.dtype_kind(self.data, col)
                 if self.num is None and kind in "fi":
                     self._num.append(col)
                 elif self.cat is None and kind in "Obc":
@@ -322,19 +345,19 @@ class TimeSeries(Dataset):
         data_future = self.data_future
 
         group_id = _group_ids[index]
+        backend = self._backend
 
         if _group:
-            mask = _groups[group_id]
-            data = self.data.loc[mask]
+            data = backend.take(self.data, _groups[group_id])
         else:
             data = self.data
 
-        cutoff_time = data[time].max()
+        cutoff_time = backend.col_max(data, time)
 
         # PyTorch wants writeable arrays
-        data_vals = data[time].to_numpy(copy=True)
-        data_tgt_vals = data[_target].to_numpy(copy=True)
-        data_feat_vals = data[feature_cols].to_numpy(copy=True)
+        data_vals = backend.to_numpy(data, time)
+        data_tgt_vals = backend.to_numpy(data, _target)
+        data_feat_vals = backend.to_numpy(data, feature_cols)
 
         result = {
             "t": data_vals,
@@ -342,21 +365,25 @@ class TimeSeries(Dataset):
             "x": torch.tensor(data_feat_vals),
             "group": torch.tensor([self._group_to_idx[group_id]], dtype=torch.long),
             # PyTorch wants writeable arrays
-            "st": torch.tensor(
-                data[_static].iloc[0].to_numpy(copy=True) if _static else []
-            ),
+            "st": torch.tensor(backend.to_numpy(data, _static)[0] if _static else []),
             "cutoff_time": cutoff_time,
         }
 
         if data_future is not None:
+            backend_future = self._backend_future
             if _group:
-                group_arg = _group[0] if len(_group) == 1 else _group
-                future_mask = self.data_future.groupby(group_arg).groups[group_id]
-                future_data = self.data_future.loc[future_mask]
+                if self._future_groups is None:
+                    group_arg = _group[0] if len(_group) == 1 else _group
+                    self._future_groups = backend_future.group_positions(
+                        self.data_future, group_arg
+                    )
+                future_data = backend_future.take(
+                    self.data_future, self._future_groups[group_id]
+                )
             else:
                 future_data = self.data_future
 
-            data_fut_vals = future_data[time].values
+            data_fut_vals = backend_future.to_numpy(future_data, time)
 
             combined_times = np.concatenate([data_vals, data_fut_vals])
             combined_times = np.unique(combined_times)
@@ -379,8 +406,8 @@ class TimeSeries(Dataset):
                         if col in feature_cols:
                             feature_idx = feature_cols.index(col)
                             # PyTorch wants writeable arrays
-                            x_merged[idx, feature_idx] = future_data[col].to_numpy(
-                                copy=True
+                            x_merged[idx, feature_idx] = backend_future.to_numpy(
+                                future_data, col
                             )[i]
 
             result.update(
@@ -397,19 +424,21 @@ class TimeSeries(Dataset):
                 for i, t in enumerate(data_vals):
                     idx = current_time_indices[t]
                     # PyTorch wants writeable arrays
-                    weights_merged[idx] = data[weight].to_numpy(copy=True)[i]
+                    weights_merged[idx] = backend.to_numpy(data, weight)[i]
 
                 for i, t in enumerate(data_fut_vals):
                     if t in current_time_indices and self.weight in future_data.columns:
                         idx = current_time_indices[t]
                         # PyTorch wants writeable arrays
-                        weights_merged[idx] = future_data[weight].to_numpy(copy=True)[i]
+                        weights_merged[idx] = backend_future.to_numpy(
+                            future_data, weight
+                        )[i]
 
                 result["weights"] = torch.tensor(weights_merged, dtype=torch.float32)
             else:
                 result["weights"] = torch.tensor(
                     # PyTorch wants writeable arrays
-                    data[self.weight].to_numpy(copy=True),
+                    backend.to_numpy(data, self.weight),
                     dtype=torch.float32,
                 )
 
@@ -430,16 +459,23 @@ class TimeSeries(Dataset):
         return self.metadata
 
     def to_pandas(self) -> pd.DataFrame:
-        """Return the data as a single data frame.
+        """Return the data as a single pandas data frame.
 
         Returns
         -------
         pd.DataFrame
             ``data``, with ``data_future`` appended if it was passed.
+            Polars inputs are converted; pandas inputs are returned as-is.
         """
         if self.data_future is None:
-            return self.data
-        return pd.concat([self.data, self.data_future], ignore_index=True)
+            return self._backend.to_pandas(self.data)
+        return pd.concat(
+            [
+                self._backend.to_pandas(self.data),
+                self._backend_future.to_pandas(self.data_future),
+            ],
+            ignore_index=True,
+        )
 
     @classmethod
     def from_tensors(
@@ -449,7 +485,7 @@ class TimeSeries(Dataset):
         group_starts: list[int] | None = None,
         groups: np.ndarray | list | None = None,
         info: dict | None = None,
-    ) -> "TimeSeries":
+    ) -> TimeSeries:
         """Construct a ``TimeSeries`` of predictions from model output tensors.
 
         Parameters
