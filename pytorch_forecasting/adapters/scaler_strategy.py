@@ -42,6 +42,28 @@ class ScalerStrategy(_BaseObject):
         result = _to_tensor(scaler.transform(prepared))
         return result.unsqueeze(-1) if _was_2d_singleton(data) else result
 
+    def inverse_transform(
+        self, scaler, data: torch.Tensor, X: pd.DataFrame = None
+    ) -> torch.Tensor:
+        """
+        Inverse scale.
+
+        Parameters
+        ----------
+        scaler : object
+            fitted scaler
+        data : torch.Tensor
+            scaled data of shape ``(n_samples,)``
+        X : pd.DataFrame, optional
+            dataframe with ``groups`` columns, one row per sample
+
+        Returns
+        -------
+        torch.Tensor
+            de-scaled data
+        """
+        return scaler.inverse_transform(data.reshape(-1, 1)).reshape(data.shape)
+
 
 class EncoderNormalizerStrategy(ScalerStrategy):
     """EncoderNormalizer must be re-fit per encoder window."""
@@ -73,6 +95,16 @@ class SklearnStrategy(ScalerStrategy):
     ) -> torch.Tensor:
         original_shape = _to_numpy(data).shape
         result = scaler.transform(prepared).reshape(original_shape)
+        return torch.tensor(result, dtype=torch.float32)
+
+    def inverse_transform(
+        self, scaler, data: ArrayLike, X: pd.DataFrame = None
+    ) -> torch.Tensor:
+        """
+        Inverse scale.
+        """
+        arr = _to_numpy(data)
+        result = scaler.inverse_transform(arr.reshape(-1, 1)).reshape(arr.shape)
         return torch.tensor(result, dtype=torch.float32)
 
 
@@ -120,3 +152,31 @@ class GroupNormalizerStrategy(ScalerStrategy):
         input_was_2d = isinstance(data, torch.Tensor) and data.ndim == 2
         result = _to_tensor(scaler.transform(prepared, X))
         return result.unsqueeze(-1) if input_was_2d else result
+
+    def inverse_transform(
+        self, scaler, data: torch.Tensor, X: pd.DataFrame = None
+    ) -> torch.Tensor:
+        """
+        Inverse scale, with the center and scale of each row's group.
+
+        Parameters
+        ----------
+        scaler : GroupNormalizer
+            fitted scaler
+        data : torch.Tensor
+            scaled data of shape ``(n_samples,)``
+        X : pd.DataFrame
+            dataframe with ``groups`` columns, one row per sample
+
+        Returns
+        -------
+        torch.Tensor
+            de-scaled data
+        """
+        assert X is not None, (
+            "GroupNormalizer requires X (DataFrame with group columns) "
+            "to be passed to inverse_transform()."
+        )
+        norm = _to_tensor(scaler.get_norm(X))
+        result = scaler(dict(prediction=data.reshape(-1, 1), target_scale=norm))
+        return result.reshape(data.shape)
