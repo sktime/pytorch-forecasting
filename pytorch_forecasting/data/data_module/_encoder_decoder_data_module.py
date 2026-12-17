@@ -751,7 +751,7 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
 
             encoder_cat = data["features"]["categorical"][encoder_indices]
 
-            encoder_cont = data["features"]["continuous"][encoder_indices]
+            encoder_cont = data["features"]["continuous"][encoder_indices].clone()
 
             # apply encoder normalizer on cont features (assuming the presence of
             # EncoderNormalizer)
