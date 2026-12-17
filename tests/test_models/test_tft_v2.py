@@ -2,11 +2,13 @@ from lightning.pytorch import Trainer
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.preprocessing import StandardScaler
 import torch
 import torch.nn as nn
 
 from pytorch_forecasting.data.data_module import EncoderDecoderTimeSeriesDataModule
 from pytorch_forecasting.data.timeseries import TimeSeries
+from pytorch_forecasting.metrics import QuantileLoss
 from pytorch_forecasting.models.temporal_fusion_transformer import TFTForecaster
 from pytorch_forecasting.models.temporal_fusion_transformer._tft_v2 import TFT
 
@@ -474,3 +476,60 @@ def test_refit_new_schema(forecaster_for_test, sample_pandas_data_for_test):
 
     assert out.metadata.is_prediction
     assert len(out.to_pandas()) % MAX_PREDICTION_LENGTH_TEST == 0
+
+
+def test_forecast_scaling_survives_checkpoint_reload(
+    sample_pandas_data_for_test, tmp_path
+):
+    """Saved preprocessing preserves model inputs and original-scale forecasts."""
+    train = _make_forecaster_data(sample_pandas_data_for_test)
+    data = _make_forecaster_data(sample_pandas_data_for_test, offset=7.0)
+    quantiles = [0.1, 0.5, 0.9]
+    forecaster = TFTForecaster(
+        hidden_size=HIDDEN_SIZE_TEST,
+        attention_head_size=ATTENTION_HEAD_SIZE_TEST,
+        output_size=len(quantiles),
+        loss=QuantileLoss(quantiles=quantiles),
+        datamodule=EncoderDecoderTimeSeriesDataModule(
+            batch_size=8,
+            max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+            max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+            train_val_test_split=(0.5, 0.25, 0.25),
+            target_normalizer=StandardScaler(),
+            scalers={"dec_known_cont": StandardScaler()},
+        ),
+    )
+    trainer = Trainer(
+        max_epochs=1, limit_train_batches=1, limit_val_batches=1, **TRAINER_KWARGS_TEST
+    )
+    checkpoint = forecaster.fit(train, trainer=trainer, ckpt_dir=tmp_path)
+    artifact = tmp_path / "datamodule_state.pkl"
+    assert artifact.is_file()
+    restored = TFTForecaster(ckpt_path=checkpoint)
+    raw = forecaster.predict(data, mode="raw", trainer=trainer)
+    raw_restored = restored.predict(data, mode="raw", trainer=trainer)
+    torch.testing.assert_close(raw_restored["prediction"], raw["prediction"])
+
+    train_indices = forecaster.datamodule_._train_indices.tolist()
+    training_targets = torch.cat([train[i]["y"] for i in train_indices]).numpy()
+    expected_scaler = StandardScaler().fit(training_targets.reshape(-1, 1))
+    for mode, convert in (
+        ("prediction", forecaster.model.to_prediction),
+        ("quantiles", forecaster.model.to_quantiles),
+    ):
+        output = forecaster.predict(data, mode=mode, trainer=trainer)
+        loaded = restored.predict(data, mode=mode, trainer=trainer)
+        np.testing.assert_allclose(loaded.data, output.data, rtol=1e-5)
+        scaled = convert(raw).numpy()
+        values = output.data[output.metadata["cols"]["y"]].to_numpy()
+        expected = expected_scaler.inverse_transform(scaled.reshape(-1, 1))
+        np.testing.assert_allclose(values, expected.reshape(values.shape), rtol=1e-5)
+
+    # Older checkpoints have configuration files but no fitted-state artifact.
+    artifact.unlink()
+    legacy = TFTForecaster(ckpt_path=checkpoint)
+    legacy_raw = legacy.predict(data, mode="raw", trainer=trainer)
+    legacy_points = legacy.predict(data, trainer=trainer).data["target"].to_numpy()
+    np.testing.assert_allclose(
+        legacy_points, legacy.model.to_prediction(legacy_raw).flatten()
+    )
