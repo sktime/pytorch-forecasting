@@ -1745,7 +1745,11 @@ class BaseModel(InitialParameterRepresenterMixIn, LightningModule, TupleOutputMi
         logging.getLogger("lightning").setLevel(logging.WARNING)
         logging.getLogger("pytorch_lightning").setLevel(logging.WARNING)
         trainer = Trainer(fast_dev_run=fast_dev_run, **trainer_kwargs)
-        trainer.predict(self, dataloader)
+        # The batch writer saves outputs immediately, so Lightning need not cache them.
+        return_predictions = (
+            False if output_dir is not None and write_interval == "batch" else None
+        )
+        trainer.predict(self, dataloader, return_predictions=return_predictions)
         logging.getLogger("lightning").setLevel(log_level_lighting)
         logging.getLogger("pytorch_lightning").setLevel(log_level_pytorch_lightning)
 
