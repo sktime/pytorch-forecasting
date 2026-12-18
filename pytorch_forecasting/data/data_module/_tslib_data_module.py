@@ -22,6 +22,20 @@ from pytorch_forecasting.data.timeseries._timeseries_v2 import TimeSeries
 from pytorch_forecasting.utils._validation import _check_positive
 
 
+def _as_int64_ns(index) -> np.ndarray:
+    """Return a ``DatetimeIndex`` or ``TimedeltaIndex`` as int64 nanoseconds."""
+    if hasattr(index, "as_unit"):  # pandas >= 2.0 keeps non-nanosecond units
+        try:
+            index = index.as_unit("ns")
+        except (OverflowError, pd.errors.OutOfBoundsDatetime) as err:
+            raise ValueError(
+                "time values must be representable as int64 nanoseconds, i.e. "
+                f"datetimes between {pd.Timestamp.min} and {pd.Timestamp.max}; "
+                f"got values from {index.min()} to {index.max()}"
+            ) from err
+    return index.asi8
+
+
 def _time_values_to_tensor(values) -> torch.Tensor:
     """Convert time values of a series to a tensor.
 
@@ -29,12 +43,21 @@ def _time_values_to_tensor(values) -> torch.Tensor:
     which ``TimeSeries`` returns as ``datetime64`` arrays of any unit, or as an object
     array of ``Timestamp`` for timezone-aware times. These become int64 nanoseconds
     since the epoch (UTC), so the values don't depend on the unit or time zone.
+    Timedeltas become int64 nanoseconds too.
     """
     values = np.asarray(values)
-    if values.dtype.kind == "M" or values.dtype == object:
-        return torch.as_tensor(pd.DatetimeIndex(values).as_unit("ns").asi8)
+    if values.dtype == object:
+        inferred = pd.api.types.infer_dtype(values, skipna=False)
+        if inferred in ("datetime", "datetime64", "date"):
+            return torch.as_tensor(_as_int64_ns(pd.DatetimeIndex(values)))
+        if inferred in ("timedelta", "timedelta64"):
+            return torch.as_tensor(_as_int64_ns(pd.TimedeltaIndex(values)))
+        # numbers stored with object dtype
+        return torch.as_tensor(pd.to_numeric(pd.Series(values)).to_numpy())
+    if values.dtype.kind == "M":
+        return torch.as_tensor(_as_int64_ns(pd.DatetimeIndex(values)))
     if values.dtype.kind == "m":
-        return torch.as_tensor(pd.TimedeltaIndex(values).as_unit("ns").asi8)
+        return torch.as_tensor(_as_int64_ns(pd.TimedeltaIndex(values)))
     return torch.as_tensor(values)
 
 

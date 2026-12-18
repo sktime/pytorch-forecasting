@@ -290,6 +290,11 @@ class TimeXer(TslibBaseModel):
         if history_time_idx is not None and history_time_idx.dim() == 2:
             # change [batch_size, time_steps] to [batch_size, time_steps, features]
             history_time_idx = history_time_idx.unsqueeze(-1)
+        if history_time_idx is not None:
+            # the embedding concatenates the time index with the covariates, so it
+            # needs their dtype (a float64 time column would otherwise promote the
+            # input to float64 for a float32 layer)
+            history_time_idx = history_time_idx.to(history_cont.dtype)
 
         # v2 convention:
         # - endogenous information comes from the target history

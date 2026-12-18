@@ -355,6 +355,31 @@ def test_tslib_dataset_datetime_time_idx(times):
     assert batch["history_time_idx"].shape[-1] == 3
 
 
+def test_time_values_to_tensor_object_and_out_of_range_values():
+    """Numbers with object dtype keep their values, timedeltas become nanoseconds,
+    and datetimes that int64 nanoseconds can't hold raise a clear error."""
+    from pytorch_forecasting.data.data_module._tslib_data_module import (
+        _time_values_to_tensor,
+    )
+
+    numbers = pd.Series([10.5, 12.5, 15.5], dtype=object).to_numpy()
+    assert _time_values_to_tensor(numbers).tolist() == [10.5, 12.5, 15.5]
+    assert _time_values_to_tensor(np.array([1, 2], dtype=object)).tolist() == [1, 2]
+
+    deltas = pd.to_timedelta([1, 2], unit="s").to_numpy()
+    assert _time_values_to_tensor(deltas).tolist() == [10**9, 2 * 10**9]
+
+    timestamps = pd.date_range("2024-01-01", periods=2, freq="D", tz="UTC")
+    expected = [pd.Timestamp("2024-01-01").value, pd.Timestamp("2024-01-02").value]
+    assert _time_values_to_tensor(np.asarray(timestamps, dtype=object)).tolist() == (
+        expected
+    )
+
+    far = np.array(["2300-01-01", "2300-01-02"], dtype="datetime64[s]")
+    with pytest.raises(ValueError, match="int64 nanoseconds"):
+        _time_values_to_tensor(far)
+
+
 def test_collate_fn(tslib_data_module):
     """Test the collate function in the TslibDataModule to ensure it correctly
     collates the data into batches and properly handles stacking of batches."""
