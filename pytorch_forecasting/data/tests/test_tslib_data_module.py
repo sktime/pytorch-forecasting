@@ -291,7 +291,7 @@ def test_tslib_dataset_preserves_original_time_idx():
     )
 
     dm = TslibDataModule(
-        time_series_dataset=ts,
+        time_series=ts,
         context_length=3,
         prediction_length=2,
         batch_size=1,
@@ -303,6 +303,56 @@ def test_tslib_dataset_preserves_original_time_idx():
 
     assert torch.equal(x["history_time_idx"], torch.tensor([10, 12, 15]))
     assert torch.equal(x["future_time_idx"], torch.tensor([19, 20]))
+
+
+@pytest.mark.parametrize(
+    "times",
+    [
+        pd.date_range("2024-01-01", periods=6, freq="D"),
+        pd.date_range("2024-01-01", periods=6, freq="D").astype("datetime64[s]"),
+        pd.date_range("2024-01-01", periods=6, freq="D", tz="UTC"),
+        pd.date_range("2024-01-01 05:30", periods=6, freq="D", tz="Asia/Kolkata"),
+    ],
+)
+def test_tslib_dataset_datetime_time_idx(times):
+    """Datetime time indices become int64 nanoseconds since the epoch (UTC),
+    whatever their unit or time zone."""
+    df = pd.DataFrame(
+        {
+            "series_id": [0] * 6,
+            "time": times,
+            "target": [1.0, 1.2, 1.5, 1.9, 2.0, 2.5],
+            "feature_1": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+        }
+    )
+    ts = TimeSeries(
+        data=df,
+        time="time",
+        target="target",
+        group=["series_id"],
+        num=["feature_1"],
+        known=["feature_1"],
+        unknown=["target"],
+    )
+    dm = TslibDataModule(
+        time_series=ts,
+        context_length=3,
+        prediction_length=2,
+        batch_size=2,
+        train_val_test_split=(1.0, 0.0, 0.0),
+    )
+    dm.setup(stage="fit")
+
+    x, _ = dm.train_dataset[0]
+
+    day = 86_400 * 10**9
+    start = pd.Timestamp("2024-01-01").value
+    assert x["history_time_idx"].dtype == torch.int64
+    assert x["history_time_idx"].tolist() == [start, start + day, start + 2 * day]
+    assert x["future_time_idx"].tolist() == [start + 3 * day, start + 4 * day]
+    # the collate function stacks them like integer time indices
+    batch, _ = next(iter(dm.train_dataloader()))
+    assert batch["history_time_idx"].shape[-1] == 3
 
 
 def test_collate_fn(tslib_data_module):

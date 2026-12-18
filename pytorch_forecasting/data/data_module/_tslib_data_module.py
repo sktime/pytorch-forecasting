@@ -6,6 +6,8 @@ from collections.abc import Callable
 from typing import Any
 import warnings
 
+import numpy as np
+import pandas as pd
 from sklearn.preprocessing import RobustScaler, StandardScaler
 import torch
 from torch.utils.data import Dataset
@@ -18,6 +20,22 @@ from pytorch_forecasting.data.data_module.base_data_module import (
 from pytorch_forecasting.data.encoders import EncoderNormalizer, TorchNormalizer
 from pytorch_forecasting.data.timeseries._timeseries_v2 import TimeSeries
 from pytorch_forecasting.utils._validation import _check_positive
+
+
+def _time_values_to_tensor(values) -> torch.Tensor:
+    """Convert time values of a series to a tensor.
+
+    Numeric time indices are kept as they are. ``torch.as_tensor`` rejects datetimes,
+    which ``TimeSeries`` returns as ``datetime64`` arrays of any unit, or as an object
+    array of ``Timestamp`` for timezone-aware times. These become int64 nanoseconds
+    since the epoch (UTC), so the values don't depend on the unit or time zone.
+    """
+    values = np.asarray(values)
+    if values.dtype.kind == "M" or values.dtype == object:
+        return torch.as_tensor(pd.DatetimeIndex(values).as_unit("ns").asi8)
+    if values.dtype.kind == "m":
+        return torch.as_tensor(pd.TimedeltaIndex(values).as_unit("ns").asi8)
+    return torch.as_tensor(values)
 
 
 class _TslibDataset(Dataset):
@@ -192,8 +210,12 @@ class _TslibDataset(Dataset):
         history_target = processed_data["target"][history_indices]
         future_target = processed_data["target"][future_indices]
 
-        history_time_idx = torch.as_tensor(processed_data["timestep"][history_indices])
-        future_time_idx = torch.as_tensor(processed_data["timestep"][future_indices])
+        history_time_idx = _time_values_to_tensor(
+            processed_data["timestep"][history_indices]
+        )
+        future_time_idx = _time_values_to_tensor(
+            processed_data["timestep"][future_indices]
+        )
 
         x = {
             "history_cont": history_cont,
