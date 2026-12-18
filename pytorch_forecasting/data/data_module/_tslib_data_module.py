@@ -6,6 +6,8 @@ from collections.abc import Callable
 from typing import Any
 import warnings
 
+import numpy as np
+import pandas as pd
 from sklearn.preprocessing import RobustScaler, StandardScaler
 import torch
 from torch.utils.data import Dataset
@@ -18,6 +20,45 @@ from pytorch_forecasting.data.data_module.base_data_module import (
 from pytorch_forecasting.data.encoders import EncoderNormalizer, TorchNormalizer
 from pytorch_forecasting.data.timeseries._timeseries_v2 import TimeSeries
 from pytorch_forecasting.utils._validation import _check_positive
+
+
+def _as_int64_ns(index) -> np.ndarray:
+    """Return a ``DatetimeIndex`` or ``TimedeltaIndex`` as int64 nanoseconds."""
+    if hasattr(index, "as_unit"):  # pandas >= 2.0 keeps non-nanosecond units
+        try:
+            index = index.as_unit("ns")
+        except (OverflowError, pd.errors.OutOfBoundsDatetime) as err:
+            raise ValueError(
+                "time values must be representable as int64 nanoseconds, i.e. "
+                f"datetimes between {pd.Timestamp.min} and {pd.Timestamp.max}; "
+                f"got values from {index.min()} to {index.max()}"
+            ) from err
+    return index.asi8
+
+
+def _time_values_to_tensor(values) -> torch.Tensor:
+    """Convert time values of a series to a tensor.
+
+    Numeric time indices are kept as they are. ``torch.as_tensor`` rejects datetimes,
+    which ``TimeSeries`` returns as ``datetime64`` arrays of any unit, or as an object
+    array of ``Timestamp`` for timezone-aware times. These become int64 nanoseconds
+    since the epoch (UTC), so the values don't depend on the unit or time zone.
+    Timedeltas become int64 nanoseconds too.
+    """
+    values = np.asarray(values)
+    if values.dtype == object:
+        inferred = pd.api.types.infer_dtype(values, skipna=False)
+        if inferred in ("datetime", "datetime64", "date"):
+            return torch.as_tensor(_as_int64_ns(pd.DatetimeIndex(values)))
+        if inferred in ("timedelta", "timedelta64"):
+            return torch.as_tensor(_as_int64_ns(pd.TimedeltaIndex(values)))
+        # numbers stored with object dtype
+        return torch.as_tensor(pd.to_numeric(pd.Series(values)).to_numpy())
+    if values.dtype.kind == "M":
+        return torch.as_tensor(_as_int64_ns(pd.DatetimeIndex(values)))
+    if values.dtype.kind == "m":
+        return torch.as_tensor(_as_int64_ns(pd.TimedeltaIndex(values)))
+    return torch.as_tensor(values)
 
 
 class _TslibDataset(Dataset):
@@ -192,6 +233,13 @@ class _TslibDataset(Dataset):
         history_target = processed_data["target"][history_indices]
         future_target = processed_data["target"][future_indices]
 
+        history_time_idx = _time_values_to_tensor(
+            processed_data["timestep"][history_indices]
+        )
+        future_time_idx = _time_values_to_tensor(
+            processed_data["timestep"][future_indices]
+        )
+
         x = {
             "history_cont": history_cont,
             "history_cat": history_cat,
@@ -202,10 +250,8 @@ class _TslibDataset(Dataset):
             "history_mask": history_mask,
             "future_mask": future_mask,
             "groups": processed_data["group"],
-            "history_time_idx": torch.arange(context_length),
-            "future_time_idx": torch.arange(
-                context_length, context_length + prediction_length
-            ),
+            "history_time_idx": history_time_idx,
+            "future_time_idx": future_time_idx,
             "prediction_start_idx": positions[future_indices][:1],
             "history_target": history_target,
             "future_target": future_target,

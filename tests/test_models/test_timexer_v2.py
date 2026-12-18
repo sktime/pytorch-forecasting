@@ -261,6 +261,53 @@ def test_multivariate_single_series(model, basic_tslib_data_module):
     assert not torch.isinf(predictions).any()
 
 
+@pytest.mark.parametrize(
+    "to_time",
+    [
+        lambda t: t.astype(np.float64),
+        lambda t: pd.Timestamp("2024-01-01") + pd.to_timedelta(t, unit="D"),
+    ],
+    ids=["float64", "datetime"],
+)
+def test_forward_with_non_integer_time_column(sample_multivariate_data, to_time):
+    """The time index is propagated with the time column's values, so the embedding
+    must accept it whatever its dtype."""
+    data = sample_multivariate_data.copy()
+    data["time_idx"] = to_time(data["time_idx"])
+    ts = TimeSeries(
+        data=data,
+        time="time_idx",
+        target="value",
+        group=["group_id"],
+        num=["value", "temperature", "humidity", "pressure"],
+        cat=[],
+        known=["temperature", "humidity", "pressure", "time_idx"],
+    )
+    dm = TslibDataModule(
+        time_series=ts,
+        batch_size=2,
+        context_length=12,
+        prediction_length=8,
+        train_val_test_split=(0.7, 0.15, 0.15),
+    )
+    dm.setup()
+    model = TimeXer(
+        loss=MAE(),
+        hidden_size=16,
+        n_heads=2,
+        e_layers=1,
+        d_ff=32,
+        patch_length=4,
+        metadata=dm.metadata,
+    )
+    batch = next(iter(dm.train_dataloader()))[0]
+    model.eval()
+    with torch.no_grad():
+        predictions = model(batch)["prediction"]
+    assert predictions.shape == (2, 8, 1)
+    assert torch.isfinite(predictions).all()
+
+
 def test_quantile_predictions(basic_metadata):
     """Test quantile predictions with TimeXer model."""
 

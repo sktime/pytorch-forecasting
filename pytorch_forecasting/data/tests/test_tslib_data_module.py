@@ -269,6 +269,117 @@ def test_tslib_dataset(tslib_data_module):
     assert sample_y.dtype == torch.float32
 
 
+def test_tslib_dataset_preserves_original_time_idx():
+    """Test that dataset windows preserve source timesteps for time indices."""
+    df = pd.DataFrame(
+        {
+            "series_id": [0] * 6,
+            "time_idx": [10, 12, 15, 19, 20, 25],
+            "target": [1.0, 1.2, 1.5, 1.9, 2.0, 2.5],
+            "feature_1": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+        }
+    )
+
+    ts = TimeSeries(
+        data=df,
+        time="time_idx",
+        target="target",
+        group=["series_id"],
+        num=["feature_1"],
+        known=["feature_1"],
+        unknown=["target"],
+    )
+
+    dm = TslibDataModule(
+        time_series=ts,
+        context_length=3,
+        prediction_length=2,
+        batch_size=1,
+        train_val_test_split=(1.0, 0.0, 0.0),
+    )
+    dm.setup(stage="fit")
+
+    x, _ = dm.train_dataset[0]
+
+    assert torch.equal(x["history_time_idx"], torch.tensor([10, 12, 15]))
+    assert torch.equal(x["future_time_idx"], torch.tensor([19, 20]))
+
+
+@pytest.mark.parametrize(
+    "times",
+    [
+        pd.date_range("2024-01-01", periods=6, freq="D"),
+        pd.date_range("2024-01-01", periods=6, freq="D").astype("datetime64[s]"),
+        pd.date_range("2024-01-01", periods=6, freq="D", tz="UTC"),
+        pd.date_range("2024-01-01 05:30", periods=6, freq="D", tz="Asia/Kolkata"),
+    ],
+)
+def test_tslib_dataset_datetime_time_idx(times):
+    """Datetime time indices become int64 nanoseconds since the epoch (UTC),
+    whatever their unit or time zone."""
+    df = pd.DataFrame(
+        {
+            "series_id": [0] * 6,
+            "time": times,
+            "target": [1.0, 1.2, 1.5, 1.9, 2.0, 2.5],
+            "feature_1": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+        }
+    )
+    ts = TimeSeries(
+        data=df,
+        time="time",
+        target="target",
+        group=["series_id"],
+        num=["feature_1"],
+        known=["feature_1"],
+        unknown=["target"],
+    )
+    dm = TslibDataModule(
+        time_series=ts,
+        context_length=3,
+        prediction_length=2,
+        batch_size=2,
+        train_val_test_split=(1.0, 0.0, 0.0),
+    )
+    dm.setup(stage="fit")
+
+    x, _ = dm.train_dataset[0]
+
+    day = 86_400 * 10**9
+    start = pd.Timestamp("2024-01-01").value
+    assert x["history_time_idx"].dtype == torch.int64
+    assert x["history_time_idx"].tolist() == [start, start + day, start + 2 * day]
+    assert x["future_time_idx"].tolist() == [start + 3 * day, start + 4 * day]
+    # the collate function stacks them like integer time indices
+    batch, _ = next(iter(dm.train_dataloader()))
+    assert batch["history_time_idx"].shape[-1] == 3
+
+
+def test_time_values_to_tensor_object_and_out_of_range_values():
+    """Numbers with object dtype keep their values, timedeltas become nanoseconds,
+    and datetimes that int64 nanoseconds can't hold raise a clear error."""
+    from pytorch_forecasting.data.data_module._tslib_data_module import (
+        _time_values_to_tensor,
+    )
+
+    numbers = pd.Series([10.5, 12.5, 15.5], dtype=object).to_numpy()
+    assert _time_values_to_tensor(numbers).tolist() == [10.5, 12.5, 15.5]
+    assert _time_values_to_tensor(np.array([1, 2], dtype=object)).tolist() == [1, 2]
+
+    deltas = pd.to_timedelta([1, 2], unit="s").to_numpy()
+    assert _time_values_to_tensor(deltas).tolist() == [10**9, 2 * 10**9]
+
+    timestamps = pd.date_range("2024-01-01", periods=2, freq="D", tz="UTC")
+    expected = [pd.Timestamp("2024-01-01").value, pd.Timestamp("2024-01-02").value]
+    assert _time_values_to_tensor(np.asarray(timestamps, dtype=object)).tolist() == (
+        expected
+    )
+
+    far = np.array(["2300-01-01", "2300-01-02"], dtype="datetime64[s]")
+    with pytest.raises(ValueError, match="int64 nanoseconds"):
+        _time_values_to_tensor(far)
+
+
 def test_collate_fn(tslib_data_module):
     """Test the collate function in the TslibDataModule to ensure it correctly
     collates the data into batches and properly handles stacking of batches."""
