@@ -35,6 +35,7 @@ class FullAttention(nn.Module):
         factor (int): Factor for scaling the attention scores.
         scale (float): Scaling factor for attention scores.
         attention_dropout (float): Dropout rate for attention scores.
+        use_finfo_mask (bool): Use dtype-aware causal masking and scale scores first.
         output_attention (bool): Whether to output attention weights.
         use_efficient_attention (bool): Whether to use PyTorch's native,
             optimized Scaled Dot Product Attention implementation which can
@@ -53,6 +54,7 @@ class FullAttention(nn.Module):
         attention_dropout=0.1,
         output_attention=False,
         use_efficient_attention=False,
+        use_finfo_mask=False,
     ):
         super().__init__()
 
@@ -67,6 +69,7 @@ class FullAttention(nn.Module):
         self.mask_flag = mask_flag
         self.output_attention = output_attention
         self.use_efficient_attention = use_efficient_attention
+        self.use_finfo_mask = use_finfo_mask
         self.dropout = nn.Dropout(attention_dropout)
 
     def forward(self, queries, keys, values, attn_mask, tau=None, delta=None):
@@ -86,12 +89,19 @@ class FullAttention(nn.Module):
         scale = self.scale or 1.0 / sqrt(E)
 
         scores = torch.einsum("blhe,bshe->bhls", queries, keys)
+        if self.use_finfo_mask:
+            scores = scale * scores
 
         if self.mask_flag:
             if attn_mask is None:
                 attn_mask = TriangularCausalMask(B, L, device=queries.device)
-            scores.masked_fill_(attn_mask.mask, -np.abs)
-        A = self.dropout(torch.softmax(scale * scores, dim=-1))
+            mask_value = (
+                torch.finfo(scores.dtype).min if self.use_finfo_mask else -np.abs
+            )
+            scores.masked_fill_(attn_mask.mask, mask_value)
+        if not self.use_finfo_mask:
+            scores = scale * scores
+        A = self.dropout(torch.softmax(scores, dim=-1))
         V = torch.einsum("bhls,bshd->blhd", A, values)
 
         return V, A

@@ -96,6 +96,7 @@ See the detailed API documentation for the available V2 Package classes below:
 
    models.temporal_fusion_transformer._tft_forecaster_v2.TFTForecaster
    models.dlinear._dlinear_forecaster_v2.DLinearForecaster
+   models.msgnet._msgnet_forecaster_v2.MSGNetForecaster
    models.samformer._samformer_forecaster_v2.SamformerForecaster
    models.tide._tide_dsipts._tide_forecaster_v2.TIDEForecaster
    models.timexer._timexer_forecaster_v2.TimeXerForecaster
