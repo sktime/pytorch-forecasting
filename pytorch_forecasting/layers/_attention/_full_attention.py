@@ -90,7 +90,7 @@ class FullAttention(nn.Module):
 
         scores = torch.einsum("blhe,bshe->bhls", queries, keys)
         if self.use_finfo_mask:
-            scores = scores / sqrt(E)
+            scores = scale * scores
 
         if self.mask_flag:
             if attn_mask is None:

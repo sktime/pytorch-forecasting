@@ -58,6 +58,12 @@ class MSGNet(TslibBaseModel):
         Dataset metadata from
         :class:`~pytorch_forecasting.data.data_module.TslibDataModule`.
 
+    Notes
+    -----
+    Multi-target training is not supported because v2's ``MultiHorizonMetric.update``
+    unpacks a two-target list as ``(target, weight)``, although raw forward output for
+    multiple targets is supported.
+
     References
     ----------
     [1] https://github.com/thuml/Time-Series-Library/blob/main/models/MSGNet.py
@@ -174,6 +180,17 @@ class MSGNet(TslibBaseModel):
             self.prediction_length,
             self.dropout,
         )
+
+    def to_prediction(self, out: dict[str, torch.Tensor], **kwargs) -> torch.Tensor:
+        prediction = out["prediction"]
+        if isinstance(self._loss, QuantileLoss) and prediction.ndim in (3, 4):
+            quantile_index = min(
+                range(len(self._loss.quantiles)),
+                key=lambda i: abs(self._loss.quantiles[i] - 0.5),
+            )
+            return prediction[..., quantile_index]
+
+        return super().to_prediction(out, **kwargs)
 
     def _prepare_input_data(
         self, x: dict[str, torch.Tensor]
