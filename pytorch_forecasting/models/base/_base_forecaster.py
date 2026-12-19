@@ -76,7 +76,7 @@ class BaseForecaster(_BasePtObject_v2):
         self.datamodule_ = None
         self._is_fitted = False
         if self.ckpt_path:
-            self._build_model(metadata=self.metadata)
+            self.model = self._build_model(metadata=self.metadata)
 
     @staticmethod
     def _load_config(
@@ -177,11 +177,10 @@ class BaseForecaster(_BasePtObject_v2):
         """Instantiates the model, either from a checkpoint or from config."""
         model_cls = self.get_cls()
         if self.ckpt_path:
-            self.model = model_cls.load_from_checkpoint(
+            return model_cls.load_from_checkpoint(
                 self.ckpt_path, metadata=metadata, **self._loaded_model_cfg
             )
-        else:
-            self.model = model_cls(**self.model_cfg, metadata=metadata)
+        return model_cls(**self.model_cfg, metadata=metadata)
 
     def _build_datamodule(self, data: TimeSeries) -> LightningDataModule:
         """Attach ``data`` to the configured datamodule, with no fitted transforms."""
@@ -332,15 +331,22 @@ class BaseForecaster(_BasePtObject_v2):
         -------
         Optional[Path]
             The path to the best model checkpoint if `save_ckpt=True`, else None.
+
+        Notes
+        -----
+        If ``trainer.fit()`` raises during a refit, the previous fitted state is
+        retained. If the first fit fails, the forecaster remains unfitted. If
+        saving the artifacts fails after training succeeds, ``fit`` raises but
+        the trained model remains published and marked as fitted.
         """
-        self.datamodule_ = self._build_datamodule(data)
+        datamodule = self._build_datamodule(data)
 
         # the model is built only here, because only now are its input
         # shapes known - they come from the metadata of the data module
-        metadata = self.datamodule_.metadata
-        self._build_model(metadata)
+        metadata = datamodule.metadata
+        model = self._build_model(metadata)
 
-        self.trainer_ = self._resolve_trainer(trainer)
+        trainer_ = self._resolve_trainer(trainer)
         checkpoint_cb = None
         if save_ckpt:
             ckpt_dir = Path(ckpt_dir)
@@ -355,9 +361,12 @@ class BaseForecaster(_BasePtObject_v2):
             if ckpt_kwargs:
                 default_ckpt_kwargs.update(ckpt_kwargs)
             checkpoint_cb = ModelCheckpoint(**default_ckpt_kwargs)
-            self.trainer_.callbacks.append(checkpoint_cb)
+            trainer_.callbacks.append(checkpoint_cb)
 
-        self.trainer_.fit(self.model, datamodule=self.datamodule_, **trainer_fit_kwargs)
+        trainer_.fit(model, datamodule=datamodule, **trainer_fit_kwargs)
+        self.datamodule_ = datamodule
+        self.model = model
+        self.trainer_ = trainer_
         self._is_fitted = True
         if save_ckpt and checkpoint_cb:
             best_model_path = Path(checkpoint_cb.best_model_path)
@@ -409,6 +418,9 @@ class BaseForecaster(_BasePtObject_v2):
             Values are in the space of the fitted target normalizer; no inverse
             transform is applied yet.
         """
+        if not self.ckpt_path:
+            self._check_is_fitted("predict")
+
         if self.model is None:
             raise RuntimeError(
                 "Model is not initialized. Call `fit` or pass `ckpt_path`."

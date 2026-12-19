@@ -1,4 +1,7 @@
+import pickle
+
 from lightning.pytorch import Trainer
+from lightning.pytorch.callbacks import Callback
 import numpy as np
 import pandas as pd
 import pytest
@@ -18,6 +21,14 @@ OUTPUT_SIZE_TEST = 1
 ATTENTION_HEAD_SIZE_TEST = 2
 NUM_LAYERS_TEST = 1
 DROPOUT_TEST = 0.1
+
+
+class _RaiseOnTrainStart(Callback):
+    def __init__(self, exception=RuntimeError):
+        self.exception = exception
+
+    def on_train_start(self, trainer, pl_module):
+        raise self.exception("intentional failure from on_train_start")
 
 
 def get_default_test_metadata(
@@ -403,6 +414,7 @@ TRAINER_KWARGS_TEST = {
     "accelerator": "cpu",
     "logger": False,
     "enable_progress_bar": False,
+    "enable_model_summary": False,
 }
 
 
@@ -429,6 +441,17 @@ def _fit_forecaster(forecaster, data):
         **TRAINER_KWARGS_TEST,
     )
     forecaster.fit(data, trainer=trainer, save_ckpt=False)
+
+
+def _failing_trainer(exception=RuntimeError):
+    return Trainer(
+        max_epochs=1,
+        limit_train_batches=1,
+        limit_val_batches=1,
+        enable_checkpointing=False,
+        callbacks=[_RaiseOnTrainStart(exception)],
+        **TRAINER_KWARGS_TEST,
+    )
 
 
 @pytest.fixture
@@ -474,3 +497,153 @@ def test_refit_new_schema(forecaster_for_test, sample_pandas_data_for_test):
 
     assert out.metadata.is_prediction
     assert len(out.to_pandas()) % MAX_PREDICTION_LENGTH_TEST == 0
+
+
+def test_failed_refit_preserves_previous_fitted_state(
+    forecaster_for_test, sample_pandas_data_for_test
+):
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    _fit_forecaster(forecaster_for_test, data)
+    fitted_model = forecaster_for_test.model
+    fitted_state = {
+        key: value.clone() for key, value in fitted_model.state_dict().items()
+    }
+    fitted_datamodule = forecaster_for_test.datamodule_
+    fitted_trainer = forecaster_for_test.trainer_
+
+    with pytest.raises(RuntimeError, match="intentional failure from on_train_start"):
+        forecaster_for_test.fit(data, trainer=_failing_trainer(), save_ckpt=False)
+
+    assert forecaster_for_test._is_fitted
+    assert forecaster_for_test.model is fitted_model
+    assert forecaster_for_test.datamodule_ is fitted_datamodule
+    assert forecaster_for_test.trainer_ is fitted_trainer
+    assert all(
+        torch.equal(value, fitted_state[key])
+        for key, value in forecaster_for_test.model.state_dict().items()
+    )
+
+    predictions = forecaster_for_test.predict(data)
+    assert predictions.metadata.is_prediction
+
+
+def test_predict_after_failed_initial_fit_raises(
+    forecaster_for_test, sample_pandas_data_for_test
+):
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+
+    with pytest.raises(RuntimeError, match="intentional failure from on_train_start"):
+        forecaster_for_test.fit(data, trainer=_failing_trainer(), save_ckpt=False)
+
+    with pytest.raises(RuntimeError, match="not fitted yet"):
+        forecaster_for_test.predict(data)
+
+
+def test_failed_refit_early_with_data_failure_preserves_state(
+    forecaster_for_test, sample_pandas_data_for_test
+):
+    """Keep the fitted state when attaching incompatible data fails."""
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    forecaster_for_test.datamodule = forecaster_for_test.datamodule.with_data(data)
+    _fit_forecaster(forecaster_for_test, data)
+    fitted_model = forecaster_for_test.model
+    fitted_datamodule = forecaster_for_test.datamodule_
+    fitted_trainer = forecaster_for_test.trainer_
+    different_schema = _make_forecaster_data(
+        sample_pandas_data_for_test, num=("dec_known_cont",)
+    )
+
+    with pytest.raises(ValueError, match="same schema"):
+        forecaster_for_test.fit(different_schema, save_ckpt=False)
+
+    assert forecaster_for_test._is_fitted
+    assert forecaster_for_test.model is fitted_model
+    assert forecaster_for_test.datamodule_ is fitted_datamodule
+    assert forecaster_for_test.trainer_ is fitted_trainer
+    assert forecaster_for_test.predict(data).metadata.is_prediction
+
+
+def test_interrupted_refit_preserves_state(
+    forecaster_for_test, sample_pandas_data_for_test
+):
+    """Keep the fitted state when a refit is interrupted."""
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    _fit_forecaster(forecaster_for_test, data)
+    fitted_model = forecaster_for_test.model
+    fitted_state = {
+        key: value.clone() for key, value in fitted_model.state_dict().items()
+    }
+    fitted_datamodule = forecaster_for_test.datamodule_
+    fitted_trainer = forecaster_for_test.trainer_
+
+    with pytest.raises((KeyboardInterrupt, SystemExit)):
+        forecaster_for_test.fit(
+            data,
+            trainer=_failing_trainer(KeyboardInterrupt),
+            save_ckpt=False,
+        )
+
+    assert forecaster_for_test._is_fitted
+    assert forecaster_for_test.model is fitted_model
+    assert forecaster_for_test.datamodule_ is fitted_datamodule
+    assert forecaster_for_test.trainer_ is fitted_trainer
+    assert all(
+        torch.equal(value, fitted_state[key])
+        for key, value in forecaster_for_test.model.state_dict().items()
+    )
+    assert forecaster_for_test.predict(data).metadata.is_prediction
+
+
+def test_refit_artifacts_describe_new_datamodule(forecaster_for_test, tmp_path):
+    """Save metadata for the datamodule used by the latest fit."""
+
+    def make_data(n_series, num=("enc_cont1", "dec_known_cont")):
+        rows = []
+        for series_id in range(n_series):
+            for time_idx in range(40):
+                rows.append(
+                    {
+                        "time_idx": time_idx,
+                        "group_id": f"group_{series_id}",
+                        "enc_cont1": float(series_id + time_idx / 10),
+                        "dec_known_cont": float(time_idx),
+                        "target": float(10 + series_id + time_idx / 5),
+                    }
+                )
+        return _make_forecaster_data(pd.DataFrame(rows), num=num)
+
+    data_a = make_data(n_series=2)
+    data_b = make_data(n_series=3, num=("dec_known_cont",))
+
+    def fit_with_artifacts(data, ckpt_dir):
+        trainer = Trainer(
+            max_epochs=1,
+            limit_train_batches=1,
+            limit_val_batches=1,
+            enable_checkpointing=True,
+            **TRAINER_KWARGS_TEST,
+        )
+        return forecaster_for_test.fit(
+            data,
+            trainer=trainer,
+            save_ckpt=True,
+            ckpt_dir=ckpt_dir,
+            ckpt_kwargs={"monitor": "train_loss_epoch"},
+        )
+
+    first_checkpoint = fit_with_artifacts(data_a, tmp_path / "first")
+    assert first_checkpoint is not None
+    second_checkpoint = fit_with_artifacts(data_b, tmp_path / "second")
+    assert second_checkpoint is not None
+
+    # These pickle files were created by the forecaster in this test.
+    with open(tmp_path / "first" / "metadata.pkl", "rb") as file:
+        first_metadata = pickle.load(file)  # noqa: S301
+    with open(tmp_path / "second" / "metadata.pkl", "rb") as file:
+        second_metadata = pickle.load(file)  # noqa: S301
+    with open(tmp_path / "second" / "datamodule_cfg.pkl", "rb") as file:
+        second_datamodule_cfg = pickle.load(file)  # noqa: S301
+
+    assert second_datamodule_cfg is not None
+    assert second_metadata == forecaster_for_test.datamodule_.metadata
+    assert second_metadata != first_metadata
