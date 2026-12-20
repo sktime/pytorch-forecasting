@@ -203,7 +203,7 @@ class BaseModel(LightningModule):
         x, y = batch
         y_hat_dict = self(x)
         y_hat = y_hat_dict["prediction"]
-        loss = self._compute_loss(y_hat, y, self._loss)
+        loss = self._compute_target_wise_loss(y_hat, y, self._loss)
         self.log(
             "train_loss", loss, on_step=True, on_epoch=True, prog_bar=True, logger=True
         )
@@ -231,7 +231,7 @@ class BaseModel(LightningModule):
         x, y = batch
         y_hat_dict = self(x)
         y_hat = y_hat_dict["prediction"]
-        loss = self._compute_loss(y_hat, y, self._loss)
+        loss = self._compute_target_wise_loss(y_hat, y, self._loss)
         self.log(
             "val_loss", loss, on_step=False, on_epoch=True, prog_bar=True, logger=True
         )
@@ -259,7 +259,7 @@ class BaseModel(LightningModule):
         x, y = batch
         y_hat_dict = self(x)
         y_hat = y_hat_dict["prediction"]
-        loss = self._compute_loss(y_hat, y, self._loss)
+        loss = self._compute_target_wise_loss(y_hat, y, self._loss)
         self.log(
             "test_loss", loss, on_step=False, on_epoch=True, prog_bar=True, logger=True
         )
@@ -293,7 +293,7 @@ class BaseModel(LightningModule):
         y_hat = self(x)
         return y_hat
 
-    def _compute_loss(
+    def _compute_target_wise_loss(
         self,
         y_hat: torch.Tensor | list[torch.Tensor],
         y: torch.Tensor | list[torch.Tensor],
@@ -312,12 +312,18 @@ class BaseModel(LightningModule):
                         y_hat_parts = list(torch.chunk(y_hat, n_targets, dim=-1))
                     return loss(y_hat_parts, (y, None))
 
-            if isinstance(y_hat, torch.Tensor) and y_hat.dim() >= 3:
+            if isinstance(y_hat, list | tuple):
+                y_hat_parts = list(y_hat)
+            elif isinstance(y_hat, torch.Tensor) and y_hat.dim() >= 3:
                 n_targets = len(y)
                 if y_hat.shape[-1] == n_targets:
                     y_hat_parts = [y_hat[:, :, idx] for idx in range(n_targets)]
                 else:
                     y_hat_parts = list(torch.chunk(y_hat, n_targets, dim=-1))
+            else:
+                y_hat_parts = None
+
+            if y_hat_parts is not None:
                 losses = [loss(y_hat_i, y_i) for y_hat_i, y_i in zip(y_hat_parts, y)]
                 return torch.stack(losses).mean()
 
@@ -417,7 +423,7 @@ class BaseModel(LightningModule):
             Prefix for the logged metrics (e.g., "train", "val", "test").
         """
         for metric in self.logging_metrics:
-            metric_value = self._compute_loss(y_hat, y, metric)
+            metric_value = self._compute_target_wise_loss(y_hat, y, metric)
             self.log(
                 f"{prefix}_{metric.__class__.__name__}",
                 metric_value,

@@ -226,16 +226,21 @@ class ITransformer(TslibBaseModel):
         self.enc_in = self.cont_dim + self.target_dim
 
         self.n_quantiles = None
+        self.target_output_widths = None
         if isinstance(self._loss, QuantileLoss):
             self.n_quantiles = len(self._loss.quantiles)
         elif isinstance(self._loss, MultiLoss):
-            quantile_losses = [
-                metric
+            if self.target_dim > 0 and len(self._loss.metrics) != self.target_dim:
+                raise ValueError(
+                    f"Number of metrics in MultiLoss ({len(self._loss.metrics)}) "
+                    f"must match target_dim ({self.target_dim})."
+                )
+            self.target_output_widths = [
+                len(metric.quantiles) if isinstance(metric, QuantileLoss) else 1
                 for metric in self._loss.metrics
-                if isinstance(metric, QuantileLoss)
             ]
-            if quantile_losses:
-                quantile_counts = {len(metric.quantiles) for metric in quantile_losses}
+            if all(isinstance(metric, QuantileLoss) for metric in self._loss.metrics):
+                quantile_counts = set(self.target_output_widths)
                 if len(quantile_counts) == 1:
                     self.n_quantiles = quantile_counts.pop()
 
@@ -271,12 +276,13 @@ class ITransformer(TslibBaseModel):
         )
 
         # Output projection: (batch, variate, d_model) →
-        # (batch, variate, prediction_length) or (batch, variate, pred*n_q)
-        output_dim = (
-            self.prediction_length * self.n_quantiles
-            if self.n_quantiles is not None
-            else self.prediction_length
-        )
+        # (batch, variate, prediction_length * max_width)
+        if self.n_quantiles is not None:
+            output_dim = self.prediction_length * self.n_quantiles
+        elif self.target_output_widths is not None:
+            output_dim = self.prediction_length * max(self.target_output_widths)
+        else:
+            output_dim = self.prediction_length
         self.projection = nn.Linear(self.d_model, output_dim, bias=True)
 
     # ------------------------------------------------------------------
@@ -309,15 +315,32 @@ class ITransformer(TslibBaseModel):
         )
         return input_data, target_indices
 
-    def _reshape_output(self, output: torch.Tensor) -> torch.Tensor:
-        """Reshape projection output to (B, pred_len, n_targets [, n_quantiles])."""
+    def _reshape_output(
+        self, output: torch.Tensor
+    ) -> torch.Tensor | list[torch.Tensor]:
+        """Reshape projection output to (B, pred_len, ...) or MultiLoss list."""
+        if isinstance(self._loss, MultiLoss):
+            B, N, _ = output.shape
+            if self.n_quantiles is not None:
+                output = output.reshape(B, N, self.prediction_length, self.n_quantiles)
+                output = output.permute(0, 2, 1, 3)  # (B, pred_len, N, n_quantiles)
+                return [output[:, :, idx, :] for idx in range(N)]
+            if all(not isinstance(m, QuantileLoss) for m in self._loss.metrics):
+                output = output.permute(0, 2, 1)  # (B, pred_len, n_targets)
+                return [output[:, :, idx] for idx in range(N)]
+
+            parts = []
+            for idx, metric in enumerate(self._loss.metrics):
+                width = len(metric.quantiles) if isinstance(metric, QuantileLoss) else 1
+                target_out = output[:, idx, : self.prediction_length * width]
+                parts.append(target_out.reshape(B, self.prediction_length, width))
+            return parts
+
         if self.n_quantiles is not None:
             # output: (B, n_targets, pred_len * n_quantiles)
             B, N, _ = output.shape
             output = output.reshape(B, N, self.prediction_length, self.n_quantiles)
             output = output.permute(0, 2, 1, 3)  # (B, pred_len, N, n_quantiles)
-            if isinstance(self._loss, MultiLoss):
-                return output
             B, P, N, Q = output.shape
             if N == 1:
                 output = output.squeeze(2)
@@ -389,29 +412,11 @@ class ITransformer(TslibBaseModel):
                 stdev_t = stdev
                 means_t = means
 
-            if self.n_quantiles is None:
-                # dec_out: (B, n_targets, pred_len)
-                # stdev_t: (B, 1, n_targets) → (B, n_targets, 1)
-                stdev_t = stdev_t.permute(0, 2, 1)
-                means_t = means_t.permute(0, 2, 1)
-                dec_out = dec_out * stdev_t + means_t
-            else:
-                # dec_out: (B, n_targets, pred_len * n_quantiles)
-                # Apply per-variate scale/shift to the whole prediction block
-                stdev_t = stdev_t.permute(0, 2, 1)
-                means_t = means_t.permute(0, 2, 1)
-                dec_out = dec_out * stdev_t + means_t
+            stdev_t = stdev_t.permute(0, 2, 1)
+            means_t = means_t.permute(0, 2, 1)
+            dec_out = dec_out * stdev_t + means_t
 
         prediction = self._reshape_output(dec_out)
-        # prediction: (B, pred_len, n_targets) or
-        # (B, pred_len, n_targets, n_quantiles) for MultiLoss
-
-        if isinstance(self._loss, MultiLoss) and prediction.dim() == 4:
-            prediction = [
-                prediction[:, :, idx, :] for idx in range(prediction.shape[2])
-            ]
-        elif isinstance(self._loss, MultiLoss) and prediction.dim() == 3:
-            prediction = [prediction[:, :, idx] for idx in range(prediction.shape[2])]
 
         if "target_scale" in x and hasattr(self, "transform_output"):
             prediction = self.transform_output(prediction, x["target_scale"])

@@ -9,7 +9,7 @@ import torch
 
 from pytorch_forecasting.data import TimeSeries
 from pytorch_forecasting.data.data_module import TslibDataModule
-from pytorch_forecasting.metrics import MAE, SMAPE, QuantileLoss
+from pytorch_forecasting.metrics import MAE, SMAPE, MultiLoss, QuantileLoss
 from pytorch_forecasting.models.itransformer import ITransformer
 
 
@@ -154,28 +154,25 @@ def test_itransformer_forward_with_target_scale(sample_dataset):
         d_ff=32,
         metadata=dm.metadata,
     )
+    model.eval()
 
     batch_size = batch["history_target"].shape[0]
-    batch["target_scale"] = {
-        "scale": torch.arange(1, batch_size + 1, dtype=torch.float32).unsqueeze(1),
-        "center": torch.zeros(batch["history_target"].shape[0], 1),
-    }
+    scale = torch.arange(1, batch_size + 1, dtype=torch.float32).unsqueeze(1)
+    center = torch.arange(10, 10 + batch_size, dtype=torch.float32).unsqueeze(1)
+    target_scale = {"scale": scale, "center": center}
 
-    prediction = model(batch)["prediction"]
-    normalized_prediction = model(batch)["prediction"]
+    batch_unscaled = {k: v for k, v in batch.items() if k != "target_scale"}
+    batch_scaled = {**batch_unscaled, "target_scale": target_scale}
 
-    # The inherited helper must scale along sample and horizon axes. Use the
-    # helper directly to verify the real implementation, not a mock.
-    unscaled_prediction = normalized_prediction / batch["target_scale"][
-        "scale"
-    ].unsqueeze(1)
-    retransformed = model.transform_output(
-        unscaled_prediction,
-        batch["target_scale"],
-    )
+    with torch.no_grad():
+        unscaled_prediction = model(batch_unscaled)["prediction"]
+        scaled_prediction = model(batch_scaled)["prediction"]
+        retransformed = model.transform_output(unscaled_prediction, target_scale)
 
-    assert retransformed.shape == prediction.shape
-    assert torch.allclose(retransformed, normalized_prediction)
+    expected = unscaled_prediction * scale.unsqueeze(1) + center.unsqueeze(1)
+    assert scaled_prediction.shape == unscaled_prediction.shape
+    assert torch.allclose(scaled_prediction, expected)
+    assert torch.allclose(retransformed, scaled_prediction)
 
 
 def test_itransformer_n_heads_divisibility_error(sample_dataset):
@@ -252,3 +249,80 @@ def test_itransformer_cont_only_no_target_indices():
     assert "prediction" in output
     assert output["prediction"].shape == (4, 4, 2)
     assert torch.isfinite(output["prediction"]).all()
+
+
+@pytest.mark.parametrize(
+    ("loss_factory", "expected_last_dims"),
+    [
+        (lambda: MultiLoss([MAE(), SMAPE()]), [None, None]),
+        (
+            lambda: MultiLoss(
+                [QuantileLoss([0.1, 0.5, 0.9]), QuantileLoss([0.1, 0.5, 0.9])]
+            ),
+            [3, 3],
+        ),
+        (lambda: MultiLoss([QuantileLoss([0.1, 0.5, 0.9]), MAE()]), [3, 1]),
+        (
+            lambda: MultiLoss(
+                [QuantileLoss([0.1, 0.9]), QuantileLoss([0.1, 0.5, 0.9])]
+            ),
+            [2, 3],
+        ),
+    ],
+)
+def test_itransformer_multiloss_target_widths(loss_factory, expected_last_dims):
+    """Test MultiLoss output splitting for homogeneous and heterogeneous children."""
+    metadata = {
+        "context_length": 16,
+        "prediction_length": 4,
+        "n_features": {"continuous": 1, "categorical": 0, "target": 2},
+    }
+    loss = loss_factory()
+    model = ITransformer(
+        loss=loss,
+        d_model=16,
+        n_heads=2,
+        e_layers=1,
+        d_ff=32,
+        metadata=metadata,
+    )
+    batch = {
+        "history_cont": torch.randn(3, 16, 1),
+        "history_target": torch.randn(3, 16, 2),
+    }
+    y = [torch.randn(3, 4), torch.randn(3, 4)]
+
+    pred = model(batch)["prediction"]
+    assert isinstance(pred, list)
+    assert len(pred) == 2
+    for p, width in zip(pred, expected_last_dims):
+        expected_shape = (3, 4) if width is None else (3, 4, width)
+        assert p.shape == expected_shape
+
+    loss_val = model._compute_target_wise_loss(pred, y, model._loss)
+    assert torch.isfinite(loss_val)
+
+
+def test_base_model_list_prediction_with_point_logging_metric():
+    """List predictions from MultiLoss must evaluate element-wise for point metrics."""
+    metadata = {
+        "context_length": 16,
+        "prediction_length": 4,
+        "n_features": {"continuous": 1, "categorical": 0, "target": 2},
+    }
+    model = ITransformer(
+        loss=MultiLoss([MAE(), SMAPE()]),
+        d_model=16,
+        n_heads=2,
+        e_layers=1,
+        d_ff=32,
+        logging_metrics=[MAE()],
+        metadata=metadata,
+    )
+    x = {
+        "history_cont": torch.randn(3, 16, 1),
+        "history_target": torch.randn(3, 16, 2),
+    }
+    y = [torch.randn(3, 4), torch.randn(3, 4)]
+    out = model.training_step((x, y), 0)
+    assert torch.isfinite(out["loss"])
