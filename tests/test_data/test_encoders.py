@@ -1,5 +1,6 @@
 from copy import deepcopy
 import itertools
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -46,6 +47,41 @@ def test_NaNLabelEncoder(data, allow_nan):
         assert (
             encoder.transform(fit_data)[0] > 0
         ), "First value should not be 0 if not nan"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pd.Series(["a", "b", None, "a"], dtype=object),
+        pd.Series(["Hello", "world", pd.NA, pd.NA], dtype=object),
+        pd.Series(["a", "b", np.nan, "a"], dtype=str),
+        pd.Series(["a", "b", np.nan, "a"], dtype="category"),
+        pd.Series([1.0, 2.0, np.nan, 1.0]),
+    ],
+    ids=["object-None", "object-pd.NA", "str-NaN", "category-NaN", "float-NaN"],
+)
+def test_NaNLabelEncoder_missing_values(data):
+    encoder = NaNLabelEncoder(add_nan=True)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        encoded = encoder.fit_transform(data)
+    assert not [w for w in record if "unknown classes" in str(w.message)]
+    missing = data.isna().to_numpy()
+    assert len(encoder.classes_) == data.dropna().nunique() + 1
+    assert (encoded[missing] == 0).all()
+    assert (encoded[~missing] > 0).all()
+
+
+def test_NaNLabelEncoder_missing_values_list():
+    encoder = NaNLabelEncoder(add_nan=True)
+    encoded = encoder.fit_transform(["a", "b", np.nan, "a"])
+    assert list(encoded) == [1, 2, 0, 1]
+
+
+def test_NaNLabelEncoder_nan_object_without_add_nan():
+    data = pd.Series([2.0, np.nan, 1.0], dtype=object)
+    encoder = NaNLabelEncoder(add_nan=False).fit(data)
+    assert list(encoder.transform(data)) == [0, 1, 2]
 
 
 def test_NaNLabelEncoder_add():
