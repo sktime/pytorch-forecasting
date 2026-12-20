@@ -22,7 +22,7 @@ from pytorch_forecasting.layers import (
     DataEmbedding_inverted,
     FullAttention,
 )
-from pytorch_forecasting.metrics import MultiLoss, QuantileLoss
+from pytorch_forecasting.metrics import Metric, MultiLoss, QuantileLoss
 from pytorch_forecasting.models.base._tslib_base_model_v2 import TslibBaseModel
 
 # ---------------------------------------------------------------------------
@@ -349,6 +349,11 @@ class ITransformer(TslibBaseModel):
         else:
             # output: (B, n_targets, pred_len)
             output = output.permute(0, 2, 1)  # (B, pred_len, n_targets)
+            if (
+                self.target_dim > 1
+                and type(self._loss).to_prediction is Metric.to_prediction
+            ):
+                return [output[:, :, idx] for idx in range(self.target_dim)]
         return output
 
     def forward(self, x: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:

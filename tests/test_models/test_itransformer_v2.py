@@ -175,6 +175,38 @@ def test_itransformer_forward_with_target_scale(sample_dataset):
     assert torch.allclose(retransformed, scaled_prediction)
 
 
+def test_itransformer_multitarget_point_loss_converts_each_target(sample_dataset):
+    """Plain point losses route multivariate outputs as per-target forecasts."""
+    metadata = {
+        **sample_dataset["data_module"].metadata,
+        "n_features": {
+            **sample_dataset["data_module"].metadata["n_features"],
+            "target": 2,
+        },
+    }
+    model = ITransformer(
+        loss=MAE(),
+        d_model=16,
+        n_heads=2,
+        e_layers=1,
+        d_ff=32,
+        metadata=metadata,
+    )
+    x = {
+        "history_cont": torch.randn(3, 16, 2),
+        "history_target": torch.randn(3, 16, 2),
+    }
+
+    output = model(x)
+    prediction = output["prediction"]
+    point_prediction = model.to_prediction(output)
+
+    assert isinstance(prediction, list)
+    assert isinstance(point_prediction, list)
+    assert len(point_prediction) == 2
+    assert all(value.shape == (3, 4) for value in point_prediction)
+
+
 def test_itransformer_n_heads_divisibility_error(sample_dataset):
     """Test ValueError when d_model is not divisible by n_heads."""
     dm = sample_dataset["data_module"]
@@ -301,6 +333,51 @@ def test_itransformer_multiloss_target_widths(loss_factory, expected_last_dims):
 
     loss_val = model._compute_target_wise_loss(pred, y, model._loss)
     assert torch.isfinite(loss_val)
+
+
+def test_transform_output_preserves_two_dimensional_point_shape():
+    """Per-target scales retain their batch axis for point predictions."""
+    model = ITransformer(
+        loss=MAE(),
+        d_model=16,
+        n_heads=2,
+        e_layers=1,
+        d_ff=32,
+        metadata={
+            "context_length": 16,
+            "prediction_length": 4,
+            "n_features": {"continuous": 0, "categorical": 0, "target": 2},
+        },
+    )
+    prediction = torch.randn(3, 4)
+    scales = [
+        torch.tensor([[1.0], [2.0], [3.0]]),
+        torch.tensor([[4.0], [5.0], [6.0]]),
+    ]
+    centers = [
+        torch.tensor([[10.0], [20.0], [30.0]]),
+        torch.tensor([[40.0], [50.0], [60.0]]),
+    ]
+
+    transformed = model.transform_output(
+        [prediction, prediction],
+        {"scale": scales, "center": centers},
+    )
+
+    assert [value.shape for value in transformed] == [(3, 4), (3, 4)]
+    assert torch.equal(transformed[0], prediction * scales[0] + centers[0])
+    assert torch.equal(transformed[1], prediction * scales[1] + centers[1])
+
+    quantile_prediction = torch.randn(3, 4, 3)
+    transformed_quantiles = model.transform_output(
+        quantile_prediction,
+        {"scale": scales[0], "center": centers[0]},
+    )
+    assert transformed_quantiles.shape == quantile_prediction.shape
+    assert torch.equal(
+        transformed_quantiles,
+        quantile_prediction * scales[0].unsqueeze(1) + centers[0].unsqueeze(1),
+    )
 
 
 def test_base_model_list_prediction_with_point_logging_metric():

@@ -92,3 +92,42 @@ def test_return_info_y_and_decoder_lengths_moved_to_cpu():
     assert cb.info["y"][0].device == torch.device("cpu")
     assert cb.info["y"][0].grad_fn is None
     assert cb.info["decoder_lengths"][0].device == torch.device("cpu")
+
+
+def test_prediction_and_raw_mode_collate_target_lists():
+    """Per-target predictions are concatenated independently across batches."""
+    outputs = [
+        {"prediction": [_make_tensor(2, 5), _make_tensor(2, 5)]},
+        {"prediction": [_make_tensor(2, 5), _make_tensor(2, 5)]},
+    ]
+    batches = [_make_batch(batch_size=2), _make_batch(batch_size=2)]
+
+    prediction_cb = PredictCallback(mode="prediction")
+    pl_module = _make_pl_module(return_value=outputs[0]["prediction"])
+    for batch_idx, (output, batch) in enumerate(zip(outputs, batches)):
+        pl_module.to_prediction.return_value = output["prediction"]
+        prediction_cb.on_predict_batch_end(
+            _make_trainer(), pl_module, output, batch, batch_idx
+        )
+    prediction_cb.on_predict_epoch_end(_make_trainer(), pl_module)
+
+    predictions = prediction_cb.result["prediction"]
+    assert isinstance(predictions, list)
+    assert [prediction.shape for prediction in predictions] == [(4, 5), (4, 5)]
+
+    raw_cb = PredictCallback(mode="raw")
+    for batch_idx, (output, batch) in enumerate(zip(outputs, batches)):
+        output["raw_output"] = [_make_tensor(2, 5), _make_tensor(2, 5)]
+        raw_cb.on_predict_batch_end(
+            _make_trainer(), pl_module, output, batch, batch_idx
+        )
+    raw_cb.on_predict_epoch_end(_make_trainer(), pl_module)
+
+    assert [prediction.shape for prediction in raw_cb.result["prediction"]] == [
+        (4, 5),
+        (4, 5),
+    ]
+    assert [prediction.shape for prediction in raw_cb.result["raw_output"]] == [
+        (4, 5),
+        (4, 5),
+    ]

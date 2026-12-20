@@ -207,10 +207,7 @@ class TslibBaseModel(BaseModel):
             scale = scale.unsqueeze(-1)
             center = center.unsqueeze(-1)
 
-        if y_hat.dim() == 2:
-            scale = scale.unsqueeze(-1)
-            center = center.unsqueeze(-1)
-        elif y_hat.dim() == 3:
+        if y_hat.dim() == 3:
             if scale.shape[0] == y_hat.shape[0]:
                 if scale.shape[-1] > 1 and y_hat.shape[-1] % scale.shape[-1] == 0:
                     repeats = y_hat.shape[-1] // scale.shape[-1]

@@ -20,6 +20,7 @@ from pytorch_forecasting.callbacks.predict import PredictCallback
 from pytorch_forecasting.metrics import (
     Metric,
     MultiLoss,
+    QuantileLoss,
     coerce_to_pytorch_forecasting_metric,
 )
 from pytorch_forecasting.utils._classproperty import classproperty
@@ -164,23 +165,45 @@ class BaseModel(LightningModule):
 
         return predict_callback.result
 
-    def to_prediction(self, out: dict[str, Any], **kwargs) -> torch.Tensor:
+    def to_prediction(
+        self, out: dict[str, Any], **kwargs
+    ) -> torch.Tensor | list[torch.Tensor]:
         """Converts raw model output to point forecasts."""
-        # todo: add MultiLoss support
+        prediction = out["prediction"]
+        if isinstance(prediction, list | tuple) and not isinstance(
+            self._loss, MultiLoss
+        ):
+            result = []
+            for target_prediction in prediction:
+                try:
+                    result.append(self._loss.to_prediction(target_prediction, **kwargs))
+                except TypeError:
+                    result.append(self._loss.to_prediction(target_prediction))
+            return result
         try:
-            out = self._loss.to_prediction(out["prediction"], **kwargs)
+            return self._loss.to_prediction(prediction, **kwargs)
         except TypeError:  # in case passed kwargs do not exist
-            out = self._loss.to_prediction(out["prediction"])
-        return out
+            return self._loss.to_prediction(prediction)
 
-    def to_quantiles(self, out: dict[str, Any], **kwargs) -> torch.Tensor:
+    def to_quantiles(
+        self, out: dict[str, Any], **kwargs
+    ) -> torch.Tensor | list[torch.Tensor]:
         """Converts raw model output to quantile forecasts."""
-        # todo: add MultiLoss support
+        prediction = out["prediction"]
+        if isinstance(prediction, list | tuple) and not isinstance(
+            self._loss, MultiLoss
+        ):
+            result = []
+            for target_prediction in prediction:
+                try:
+                    result.append(self._loss.to_quantiles(target_prediction, **kwargs))
+                except TypeError:
+                    result.append(self._loss.to_quantiles(target_prediction))
+            return result
         try:
-            out = self._loss.to_quantiles(out["prediction"], **kwargs)
+            return self._loss.to_quantiles(prediction, **kwargs)
         except TypeError:  # in case passed kwargs do not exist
-            out = self._loss.to_quantiles(out["prediction"])
-        return out
+            return self._loss.to_quantiles(prediction)
 
     def training_step(
         self, batch: tuple[dict[str, torch.Tensor]], batch_idx: int
@@ -300,6 +323,10 @@ class BaseModel(LightningModule):
         loss: Metric,
     ) -> torch.Tensor:
         """Compute a loss while respecting TslibDataModule's separate targets."""
+        if isinstance(y, torch.Tensor) and isinstance(loss, MultiLoss):
+            if len(loss.metrics) == 1:
+                y = [y]
+
         if isinstance(y, list | tuple):
             if isinstance(loss, MultiLoss):
                 if isinstance(y_hat, list | tuple):
@@ -423,7 +450,34 @@ class BaseModel(LightningModule):
             Prefix for the logged metrics (e.g., "train", "val", "test").
         """
         for metric in self.logging_metrics:
-            metric_value = self._compute_target_wise_loss(y_hat, y, metric)
+            metric_y_hat = y_hat
+            if (
+                isinstance(self._loss, MultiLoss)
+                and isinstance(y, list | tuple)
+                and not isinstance(metric, QuantileLoss)
+            ):
+                if isinstance(y_hat, list | tuple):
+                    target_predictions = list(y_hat)
+                elif isinstance(y_hat, torch.Tensor) and y_hat.dim() >= 3:
+                    n_targets = len(y)
+                    if y_hat.shape[-1] == n_targets:
+                        target_predictions = [
+                            y_hat[:, :, idx] for idx in range(n_targets)
+                        ]
+                    else:
+                        target_predictions = list(torch.chunk(y_hat, n_targets, dim=-1))
+                else:
+                    target_predictions = None
+
+                if target_predictions is not None:
+                    metric_y_hat = [
+                        training_loss.to_prediction(target_prediction)
+                        for training_loss, target_prediction in zip(
+                            self._loss.metrics, target_predictions
+                        )
+                    ]
+
+            metric_value = self._compute_target_wise_loss(metric_y_hat, y, metric)
             self.log(
                 f"{prefix}_{metric.__class__.__name__}",
                 metric_value,

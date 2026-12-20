@@ -1,9 +1,10 @@
+from unittest.mock import MagicMock
 import warnings
 
 import pytest
 import torch
 
-from pytorch_forecasting.metrics import MAE
+from pytorch_forecasting.metrics import MAE, MultiLoss, QuantileLoss
 from pytorch_forecasting.models.base._base_model_v2 import BaseModel
 
 
@@ -122,3 +123,40 @@ def test_optimizer_instance():
     model.optimizer = opt
     cfg = model.configure_optimizers()
     assert cfg["optimizer"] is opt
+
+
+def test_single_target_multiloss_accepts_tensor_target():
+    """A one-child MultiLoss normalizes a tensor target before forwarding."""
+    model = _make_model(loss=MultiLoss([MAE()]))
+    prediction = [torch.randn(3, 4)]
+    target = torch.randn(3, 4)
+
+    loss = model._compute_target_wise_loss(prediction, target, model._loss)
+
+    assert torch.isfinite(loss)
+
+
+def test_quantile_predictions_are_converted_for_point_logging_metrics():
+    """Point logging metrics receive point forecasts from quantile training loss."""
+    model = _make_model(
+        loss=MultiLoss([QuantileLoss([0.1, 0.5, 0.9]), MAE()]),
+        logging_metrics=[MAE()],
+    )
+    model.log = MagicMock()
+    predictions = [torch.randn(3, 4, 3), torch.randn(3, 4)]
+    targets = [torch.randn(3, 4), torch.randn(3, 4)]
+
+    model.log_metrics(predictions, targets)
+
+    logged_value = model.log.call_args.args[1]
+    point_predictions = [
+        model._loss.metrics[0].to_prediction(predictions[0]),
+        predictions[1],
+    ]
+    expected = torch.stack(
+        [
+            MAE()(prediction, target)
+            for prediction, target in zip(point_predictions, targets)
+        ]
+    ).mean()
+    assert torch.allclose(logged_value, expected)

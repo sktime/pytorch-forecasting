@@ -112,32 +112,43 @@ class PredictCallback(BasePredictionWriter):
 
         return torch.cat([groups.long(), start_idx[:, :1].long()], dim=-1)
 
+    @staticmethod
+    def _collate(data_list: list[Any]) -> Any:
+        """Concatenate batch tensors while preserving nested output structure."""
+        first = data_list[0]
+        if isinstance(first, dict):
+            return {
+                key: PredictCallback._collate([data[key] for data in data_list])
+                for key in first
+            }
+        if isinstance(first, list | tuple):
+            collated = [
+                PredictCallback._collate([data[idx] for data in data_list])
+                for idx in range(len(first))
+            ]
+            return tuple(collated) if isinstance(first, tuple) else collated
+        return torch.cat(data_list)
+
     def on_predict_epoch_end(self, trainer: Trainer, pl_module: LightningModule):
         """Collate all batch results into final tensors."""
         if self.mode == "raw" and isinstance(self.predictions[0], dict):
-            keys = self.predictions[0].keys()
             collated_preds = {
-                key: torch.cat([p[key] for p in self.predictions]) for key in keys
+                key: self._collate([p[key] for p in self.predictions])
+                for key in self.predictions[0]
             }
         else:
-            collated_preds = {"prediction": torch.cat(self.predictions)}
+            collated_preds = {"prediction": self._collate(self.predictions)}
 
         final_result = collated_preds
 
         for key, data_list in self.info.items():
-            if isinstance(data_list[0], dict):
-                collated_info = {
-                    k: torch.cat([d[k] for d in data_list]) for k in data_list[0].keys()
-                }
-            else:
-                collated_info = torch.cat(data_list)
-            final_result[key] = collated_info
+            final_result[key] = self._collate(data_list)
 
         self._result = final_result
         self._reset_data(result=False)
 
     @property
-    def result(self) -> dict[str, torch.Tensor]:
+    def result(self) -> dict[str, Any]:
         if self._result is None:
             raise RuntimeError("Prediction results are not yet available.")
         return self._result
