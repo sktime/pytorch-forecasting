@@ -129,6 +129,11 @@ def test_callback_keeps_its_own_copy_of_return_info():
     assert callback.return_info == ["index"]
 
 
+def test_callback_deduplicates_return_info():
+    callback = PredictCallback(return_info=["index", "x", "index"])
+    assert callback.return_info == ["index", "x"]
+
+
 # ---------------------------------------------------------------- BaseModel
 
 

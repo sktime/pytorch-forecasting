@@ -53,7 +53,7 @@ def _check_predict_args(mode: str, return_info: Any) -> list[str]:
     )
     return_info = list(return_info or [])
     _check_choices(return_info, _VALID_RETURN_INFO, "return_info")
-    return return_info
+    return list(dict.fromkeys(return_info))
 
 
 class PredictCallback(BasePredictionWriter):
