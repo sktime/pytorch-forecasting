@@ -451,15 +451,19 @@ class BaseModel(LightningModule):
         """
         for metric in self.logging_metrics:
             metric_y_hat = y_hat
+            metric_y = y
             if (
-                isinstance(self._loss, MultiLoss)
-                and isinstance(y, list | tuple)
-                and not isinstance(metric, QuantileLoss)
+                isinstance(y_hat, list | tuple)
+                and len(y_hat) == 1
+                and isinstance(y, torch.Tensor)
             ):
+                metric_y = [y]
+
+            if isinstance(self._loss, MultiLoss) and isinstance(metric_y, list | tuple):
                 if isinstance(y_hat, list | tuple):
                     target_predictions = list(y_hat)
                 elif isinstance(y_hat, torch.Tensor) and y_hat.dim() >= 3:
-                    n_targets = len(y)
+                    n_targets = len(metric_y)
                     if y_hat.shape[-1] == n_targets:
                         target_predictions = [
                             y_hat[:, :, idx] for idx in range(n_targets)
@@ -470,14 +474,28 @@ class BaseModel(LightningModule):
                     target_predictions = None
 
                 if target_predictions is not None:
-                    metric_y_hat = [
-                        training_loss.to_prediction(target_prediction)
-                        for training_loss, target_prediction in zip(
-                            self._loss.metrics, target_predictions
+                    logging_children = (
+                        metric.metrics if isinstance(metric, MultiLoss) else None
+                    )
+                    metric_y_hat = []
+                    for idx, (training_loss, target_prediction) in enumerate(
+                        zip(self._loss.metrics, target_predictions)
+                    ):
+                        logging_metric = (
+                            logging_children[idx]
+                            if logging_children is not None
+                            else metric
                         )
-                    ]
+                        if isinstance(logging_metric, QuantileLoss):
+                            metric_y_hat.append(target_prediction)
+                        else:
+                            metric_y_hat.append(
+                                training_loss.to_prediction(target_prediction)
+                            )
 
-            metric_value = self._compute_target_wise_loss(metric_y_hat, y, metric)
+            metric_value = self._compute_target_wise_loss(
+                metric_y_hat, metric_y, metric
+            )
             self.log(
                 f"{prefix}_{metric.__class__.__name__}",
                 metric_value,

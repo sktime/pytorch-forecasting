@@ -160,3 +160,38 @@ def test_quantile_predictions_are_converted_for_point_logging_metrics():
         ]
     ).mean()
     assert torch.allclose(logged_value, expected)
+
+
+def test_multiloss_logging_preserves_quantiles_per_metric_child():
+    """Quantile logging children receive raw output while point children get points."""
+    model = _make_model(
+        loss=MultiLoss([QuantileLoss([0.1, 0.5, 0.9]), QuantileLoss([0.1, 0.5, 0.9])]),
+        logging_metrics=[MultiLoss([QuantileLoss([0.1, 0.5, 0.9]), MAE()])],
+    )
+    model.log = MagicMock()
+    predictions = [torch.randn(3, 4, 3), torch.randn(3, 4, 3)]
+    targets = [torch.randn(3, 4), torch.randn(3, 4)]
+
+    model.log_metrics(predictions, targets)
+
+    expected_prediction = [
+        predictions[0],
+        model._loss.metrics[1].to_prediction(predictions[1]),
+    ]
+    expected = model.logging_metrics[0](expected_prediction, (targets, None))
+    assert torch.allclose(model.log.call_args.args[1], expected)
+
+
+def test_logging_normalizes_single_tensor_target_for_list_prediction():
+    """Single-target list predictions pass singleton target lists to logging metrics."""
+    model = _make_model(
+        loss=MultiLoss([MAE()]),
+        logging_metrics=[MultiLoss([MAE()])],
+    )
+    model.log = MagicMock()
+    prediction = torch.randn(3, 4)
+    target = torch.randn(3, 4)
+
+    model.log_metrics([prediction], target)
+
+    assert torch.isfinite(model.log.call_args.args[1])

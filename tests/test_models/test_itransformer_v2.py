@@ -403,3 +403,34 @@ def test_base_model_list_prediction_with_point_logging_metric():
     y = [torch.randn(3, 4), torch.randn(3, 4)]
     out = model.training_step((x, y), 0)
     assert torch.isfinite(out["loss"])
+
+
+def test_itransformer_composite_point_loss_with_multiple_targets():
+    """Composite point losses support per-target training and prediction."""
+    metadata = {
+        "context_length": 16,
+        "prediction_length": 4,
+        "n_features": {"continuous": 1, "categorical": 0, "target": 2},
+    }
+    model = ITransformer(
+        loss=MAE() + SMAPE(),
+        d_model=16,
+        n_heads=2,
+        e_layers=1,
+        d_ff=32,
+        metadata=metadata,
+    )
+    x = {
+        "history_cont": torch.randn(3, 16, 1),
+        "history_target": torch.randn(3, 16, 2),
+    }
+    y = [torch.randn(3, 4), torch.randn(3, 4)]
+
+    prediction = model(x)["prediction"]
+    point_prediction = model.to_prediction({"prediction": prediction})
+    step_output = model.training_step((x, y), 0)
+
+    assert isinstance(prediction, list)
+    assert isinstance(point_prediction, list)
+    assert all(value.shape == (3, 4) for value in point_prediction)
+    assert torch.isfinite(step_output["loss"])
