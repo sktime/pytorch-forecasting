@@ -141,7 +141,10 @@ class PredictCallback(BasePredictionWriter):
             elif key == "index":
                 self.info[key].append(self._extract_index(x_cpu))
             elif key == "decoder_lengths":
-                self.info[key].append(x_cpu["decoder_lengths"])
+                lengths = x_cpu.get("decoder_lengths")
+                if lengths is None:
+                    lengths = x_cpu["future_length"]
+                self.info[key].append(lengths)
             else:
                 warn(f"Unknown return_info key: {key}")
 

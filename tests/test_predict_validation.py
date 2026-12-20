@@ -215,6 +215,26 @@ def test_predict_returns_the_requested_return_info():
     assert out["decoder_lengths"].shape == (6,)
 
 
+def test_predict_decoder_lengths_falls_back_to_future_length():
+    samples = [
+        (
+            {
+                "v": torch.randn(3),
+                "future_length": torch.tensor(2),
+            },
+            torch.randn(2),
+        )
+        for _ in range(4)
+    ]
+    out = _model().predict(
+        DataLoader(samples, batch_size=2),
+        return_info="decoder_lengths",
+        trainer=_trainer(),
+    )
+    assert out["decoder_lengths"].shape == (4,)
+    assert torch.equal(out["decoder_lengths"], torch.full((4,), 2))
+
+
 # ---------------------------------------------------------------- forecaster
 
 
