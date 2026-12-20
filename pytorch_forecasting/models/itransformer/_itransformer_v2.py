@@ -22,7 +22,7 @@ from pytorch_forecasting.layers import (
     DataEmbedding_inverted,
     FullAttention,
 )
-from pytorch_forecasting.metrics import QuantileLoss
+from pytorch_forecasting.metrics import MultiLoss, QuantileLoss
 from pytorch_forecasting.models.base._tslib_base_model_v2 import TslibBaseModel
 
 # ---------------------------------------------------------------------------
@@ -228,6 +228,16 @@ class ITransformer(TslibBaseModel):
         self.n_quantiles = None
         if isinstance(self._loss, QuantileLoss):
             self.n_quantiles = len(self._loss.quantiles)
+        elif isinstance(self._loss, MultiLoss):
+            quantile_losses = [
+                metric
+                for metric in self._loss.metrics
+                if isinstance(metric, QuantileLoss)
+            ]
+            if quantile_losses:
+                quantile_counts = {len(metric.quantiles) for metric in quantile_losses}
+                if len(quantile_counts) == 1:
+                    self.n_quantiles = quantile_counts.pop()
 
         # Inverted embedding: maps (batch, variate, context_length) →
         # (batch, variate, d_model) treating each variate as a token.
@@ -305,19 +315,14 @@ class ITransformer(TslibBaseModel):
             # output: (B, n_targets, pred_len * n_quantiles)
             B, N, _ = output.shape
             output = output.reshape(B, N, self.prediction_length, self.n_quantiles)
-            # → (B, pred_len, n_targets * n_quantiles) to match QuantileLoss
-            # convention used by sibling models (pred_len, n_quantiles) for
-            # single-target; for multi-target we follow DLinear which squeezes
-            # target channel and returns (B, pred_len, n_quantiles).
-            # Keep (B, pred_len, n_quantiles) by selecting target channels:
-            # target selection is already done before this call, so N == n_targets.
-            # We need (B, pred_len, n_quantiles) for a single target, or
-            # (B, pred_len, n_targets*n_quantiles) for multi-target - but the
-            # framework matches loss shape; return (B, pred_len, n_quantiles)
-            # for the single-target common case by collapsing along N:
             output = output.permute(0, 2, 1, 3)  # (B, pred_len, N, n_quantiles)
+            if isinstance(self._loss, MultiLoss):
+                return output
             B, P, N, Q = output.shape
-            output = output.reshape(B, P, N * Q)
+            if N == 1:
+                output = output.squeeze(2)
+            else:
+                output = output.reshape(B, P, N * Q)
         else:
             # output: (B, n_targets, pred_len)
             output = output.permute(0, 2, 1)  # (B, pred_len, n_targets)
@@ -398,7 +403,15 @@ class ITransformer(TslibBaseModel):
                 dec_out = dec_out * stdev_t + means_t
 
         prediction = self._reshape_output(dec_out)
-        # prediction: (B, pred_len, n_targets) or (B, pred_len, n_targets*n_q)
+        # prediction: (B, pred_len, n_targets) or
+        # (B, pred_len, n_targets, n_quantiles) for MultiLoss
+
+        if isinstance(self._loss, MultiLoss) and prediction.dim() == 4:
+            prediction = [
+                prediction[:, :, idx, :] for idx in range(prediction.shape[2])
+            ]
+        elif isinstance(self._loss, MultiLoss) and prediction.dim() == 3:
+            prediction = [prediction[:, :, idx] for idx in range(prediction.shape[2])]
 
         if "target_scale" in x and hasattr(self, "transform_output"):
             prediction = self.transform_output(prediction, x["target_scale"])

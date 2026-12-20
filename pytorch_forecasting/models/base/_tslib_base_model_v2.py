@@ -152,10 +152,7 @@ class TslibBaseModel(BaseModel):
 
     def transform_output(
         self,
-        y_hat: torch.Tensor
-        | list[
-            torch.Tensor
-        ],  # evidenced from TimeXer implementation - in PR #1797  # noqa: E501
+        y_hat: torch.Tensor | list[torch.Tensor],
         target_scale: dict[str, torch.Tensor] | None,
     ) -> torch.Tensor | list[torch.Tensor]:
         """
@@ -188,8 +185,42 @@ class TslibBaseModel(BaseModel):
         else:
             raise ValueError("Cannot transform output without scale and center.")
 
-        while scale.dim() < y_hat.dim():
-            scale = scale.unsqueeze(0)
-            center = center.unsqueeze(0)
+        if isinstance(y_hat, list):
+            transformed = []
+            for idx, prediction in enumerate(y_hat):
+                if isinstance(scale, list | tuple):
+                    target_scale_i = {
+                        "scale": scale[idx],
+                        "center": center[idx],
+                    }
+                elif scale.dim() >= 2 and scale.shape[-1] > 1:
+                    target_scale_i = {
+                        "scale": scale[:, idx : idx + 1],
+                        "center": center[:, idx : idx + 1],
+                    }
+                else:
+                    target_scale_i = {"scale": scale, "center": center}
+                transformed.append(self.transform_output(prediction, target_scale_i))
+            return transformed
+
+        if scale.dim() == 1:
+            scale = scale.unsqueeze(-1)
+            center = center.unsqueeze(-1)
+
+        if y_hat.dim() == 2:
+            scale = scale.unsqueeze(-1)
+            center = center.unsqueeze(-1)
+        elif y_hat.dim() == 3:
+            if scale.shape[0] == y_hat.shape[0]:
+                if scale.shape[-1] > 1 and y_hat.shape[-1] % scale.shape[-1] == 0:
+                    repeats = y_hat.shape[-1] // scale.shape[-1]
+                    scale = scale.repeat_interleave(repeats, dim=-1)
+                    center = center.repeat_interleave(repeats, dim=-1)
+                scale = scale.unsqueeze(1)
+                center = center.unsqueeze(1)
+        elif y_hat.dim() == 4:
+            if scale.shape[0] == y_hat.shape[0]:
+                scale = scale.unsqueeze(1).unsqueeze(-1)
+                center = center.unsqueeze(1).unsqueeze(-1)
 
         return y_hat * scale + center

@@ -19,6 +19,7 @@ from torch.utils.data import DataLoader
 from pytorch_forecasting.callbacks.predict import PredictCallback
 from pytorch_forecasting.metrics import (
     Metric,
+    MultiLoss,
     coerce_to_pytorch_forecasting_metric,
 )
 from pytorch_forecasting.utils._classproperty import classproperty
@@ -202,7 +203,7 @@ class BaseModel(LightningModule):
         x, y = batch
         y_hat_dict = self(x)
         y_hat = y_hat_dict["prediction"]
-        loss = self._loss(y_hat, y)
+        loss = self._compute_loss(y_hat, y, self._loss)
         self.log(
             "train_loss", loss, on_step=True, on_epoch=True, prog_bar=True, logger=True
         )
@@ -230,7 +231,7 @@ class BaseModel(LightningModule):
         x, y = batch
         y_hat_dict = self(x)
         y_hat = y_hat_dict["prediction"]
-        loss = self._loss(y_hat, y)
+        loss = self._compute_loss(y_hat, y, self._loss)
         self.log(
             "val_loss", loss, on_step=False, on_epoch=True, prog_bar=True, logger=True
         )
@@ -258,7 +259,7 @@ class BaseModel(LightningModule):
         x, y = batch
         y_hat_dict = self(x)
         y_hat = y_hat_dict["prediction"]
-        loss = self._loss(y_hat, y)
+        loss = self._compute_loss(y_hat, y, self._loss)
         self.log(
             "test_loss", loss, on_step=False, on_epoch=True, prog_bar=True, logger=True
         )
@@ -291,6 +292,36 @@ class BaseModel(LightningModule):
         x, _ = batch
         y_hat = self(x)
         return y_hat
+
+    def _compute_loss(
+        self,
+        y_hat: torch.Tensor | list[torch.Tensor],
+        y: torch.Tensor | list[torch.Tensor],
+        loss: Metric,
+    ) -> torch.Tensor:
+        """Compute a loss while respecting TslibDataModule's separate targets."""
+        if isinstance(y, list | tuple):
+            if isinstance(loss, MultiLoss):
+                if isinstance(y_hat, list | tuple):
+                    return loss(y_hat, (y, None))
+                if y_hat.dim() >= 3:
+                    n_targets = len(y)
+                    if y_hat.shape[-1] == n_targets:
+                        y_hat_parts = [y_hat[:, :, idx] for idx in range(n_targets)]
+                    else:
+                        y_hat_parts = list(torch.chunk(y_hat, n_targets, dim=-1))
+                    return loss(y_hat_parts, (y, None))
+
+            if isinstance(y_hat, torch.Tensor) and y_hat.dim() >= 3:
+                n_targets = len(y)
+                if y_hat.shape[-1] == n_targets:
+                    y_hat_parts = [y_hat[:, :, idx] for idx in range(n_targets)]
+                else:
+                    y_hat_parts = list(torch.chunk(y_hat, n_targets, dim=-1))
+                losses = [loss(y_hat_i, y_i) for y_hat_i, y_i in zip(y_hat_parts, y)]
+                return torch.stack(losses).mean()
+
+        return loss(y_hat, y)
 
     def configure_optimizers(self) -> dict:
         """
@@ -368,7 +399,10 @@ class BaseModel(LightningModule):
             raise ValueError(f"Scheduler {self.lr_scheduler} not supported.")
 
     def log_metrics(
-        self, y_hat: torch.Tensor, y: torch.Tensor, prefix: str = "val"
+        self,
+        y_hat: torch.Tensor | list[torch.Tensor],
+        y: torch.Tensor | list[torch.Tensor],
+        prefix: str = "val",
     ) -> None:
         """
         Log additional metrics during training, validation, or testing.
@@ -383,7 +417,7 @@ class BaseModel(LightningModule):
             Prefix for the logged metrics (e.g., "train", "val", "test").
         """
         for metric in self.logging_metrics:
-            metric_value = metric(y_hat, y)
+            metric_value = self._compute_loss(y_hat, y, metric)
             self.log(
                 f"{prefix}_{metric.__class__.__name__}",
                 metric_value,

@@ -142,7 +142,7 @@ def test_itransformer_quantile_loss(sample_dataset):
 
 
 def test_itransformer_forward_with_target_scale(sample_dataset):
-    """Test that prediction uses target scaling when target_scale is provided."""
+    """Test per-sample target scaling across batch and horizon dimensions."""
     dm = sample_dataset["data_module"]
     batch = next(iter(dm.train_dataloader()))[0]
 
@@ -155,26 +155,27 @@ def test_itransformer_forward_with_target_scale(sample_dataset):
         metadata=dm.metadata,
     )
 
+    batch_size = batch["history_target"].shape[0]
     batch["target_scale"] = {
-        "scale": torch.ones(batch["history_target"].shape[0], 1),
+        "scale": torch.arange(1, batch_size + 1, dtype=torch.float32).unsqueeze(1),
         "center": torch.zeros(batch["history_target"].shape[0], 1),
     }
 
-    captured = {}
-
-    def mock_transform_output(prediction, target_scale):
-        captured["prediction"] = prediction
-        captured["target_scale"] = target_scale
-        return prediction + 1
-
-    model.transform_output = mock_transform_output
-
     prediction = model(batch)["prediction"]
+    normalized_prediction = model(batch)["prediction"]
 
-    assert torch.equal(
-        captured["target_scale"]["scale"], batch["target_scale"]["scale"]
+    # The inherited helper must scale along sample and horizon axes. Use the
+    # helper directly to verify the real implementation, not a mock.
+    unscaled_prediction = normalized_prediction / batch["target_scale"][
+        "scale"
+    ].unsqueeze(1)
+    retransformed = model.transform_output(
+        unscaled_prediction,
+        batch["target_scale"],
     )
-    assert torch.allclose(prediction, captured["prediction"] + 1)
+
+    assert retransformed.shape == prediction.shape
+    assert torch.allclose(retransformed, normalized_prediction)
 
 
 def test_itransformer_n_heads_divisibility_error(sample_dataset):
