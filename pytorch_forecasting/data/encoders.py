@@ -350,9 +350,11 @@ class NaNLabelEncoder(
         # determine new classes
         if self.add_nan:
             # missing values are encoded as 0 and do not become classes
-            if not hasattr(y, "dtype"):
-                y = pd.Series(y)
-            y = y[pd.notna(y)]
+            if hasattr(y, "dtype"):
+                y = y[pd.notna(y)]
+            else:
+                # infer the dtype after the filter so that integers stay integers
+                y = pd.Series(y, dtype=object).dropna().infer_objects()
             if self.is_numeric(y):
                 nan = np.nan
             else:

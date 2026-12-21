@@ -72,9 +72,14 @@ def test_NaNLabelEncoder_missing_values(data):
     assert (encoded[~missing] > 0).all()
 
 
-def test_NaNLabelEncoder_missing_values_list():
+@pytest.mark.parametrize(
+    "data",
+    [["a", "b", np.nan, "a"], [1, 2, None, 1], [2**53, 2**53 + 1, None, 2**53]],
+    ids=["str-NaN", "int-None", "large-int-None"],
+)
+def test_NaNLabelEncoder_missing_values_list(data):
     encoder = NaNLabelEncoder(add_nan=True)
-    encoded = encoder.fit_transform(["a", "b", np.nan, "a"])
+    encoded = encoder.fit_transform(data)
     assert list(encoded) == [1, 2, 0, 1]
 
 
