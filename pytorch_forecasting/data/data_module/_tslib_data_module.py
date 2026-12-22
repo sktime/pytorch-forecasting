@@ -22,17 +22,20 @@ from pytorch_forecasting.data.timeseries._timeseries_v2 import TimeSeries
 from pytorch_forecasting.utils._validation import _check_positive
 
 
-def _as_int64_ns(index) -> np.ndarray:
-    """Return a ``DatetimeIndex`` or ``TimedeltaIndex`` as int64 nanoseconds."""
-    if hasattr(index, "as_unit"):  # pandas >= 2.0 keeps non-nanosecond units
-        try:
+def _as_int64_ns(to_index, values, **kwargs) -> np.ndarray:
+    """Return datetimes or timedeltas as int64 nanoseconds.
+
+    ``to_index`` is ``pd.to_datetime`` or ``pd.to_timedelta``.
+    """
+    try:
+        index = to_index(values, **kwargs)
+        if hasattr(index, "as_unit"):  # pandas >= 2.0 keeps non-nanosecond units
             index = index.as_unit("ns")
-        except (OverflowError, pd.errors.OutOfBoundsDatetime) as err:
-            raise ValueError(
-                "time values must be representable as int64 nanoseconds, i.e. "
-                f"datetimes between {pd.Timestamp.min} and {pd.Timestamp.max}; "
-                f"got values from {index.min()} to {index.max()}"
-            ) from err
+    except (OverflowError, pd.errors.OutOfBoundsDatetime) as err:
+        raise ValueError(
+            "time values must be representable as int64 nanoseconds, i.e. "
+            f"datetimes between {pd.Timestamp.min} and {pd.Timestamp.max}"
+        ) from err
     return index.asi8
 
 
@@ -54,29 +57,16 @@ def _time_values_to_tensor(values) -> torch.Tensor:
     if pd.isna(values).any():
         raise ValueError("time values must not be missing, but some are NaT or NaN")
 
-    if values.dtype == object:
-        inferred = pd.api.types.infer_dtype(values, skipna=False)
-        if inferred in ("datetime", "datetime64", "date"):
-            # with utc=True, the UTC offset can differ between values
-            values = _as_int64_ns(pd.to_datetime(values, utc=True))
-        elif inferred in ("timedelta", "timedelta64"):
-            values = _as_int64_ns(pd.TimedeltaIndex(values))
-        elif inferred == "period":
-            values = pd.PeriodIndex(values).asi8
-        elif inferred != "integer":  # e.g. floats stored with object dtype
-            try:
-                values = pd.to_numeric(pd.Series(values)).to_numpy()
-            except (TypeError, ValueError) as err:
-                raise ValueError(
-                    "time values must be numbers, datetimes, timedeltas or periods, "
-                    f"but got {inferred} values"
-                ) from err
-    elif values.dtype.kind == "M":
-        values = _as_int64_ns(pd.DatetimeIndex(values))
-    elif values.dtype.kind == "m":
-        values = _as_int64_ns(pd.TimedeltaIndex(values))
-
-    if values.dtype.kind in "iuO":  # integers can also be stored with object dtype
+    # numbers, datetimes and timedeltas can also be stored with object dtype
+    kind = pd.api.types.infer_dtype(values, skipna=False)
+    if kind in ("datetime", "datetime64", "date"):
+        # with utc=True, the UTC offset can differ between values
+        values = _as_int64_ns(pd.to_datetime, values, utc=True)
+    elif kind in ("timedelta", "timedelta64"):
+        values = _as_int64_ns(pd.to_timedelta, values)
+    elif kind == "period":
+        values = pd.PeriodIndex(values).asi8
+    elif kind == "integer":
         low, high = int(values.min()), int(values.max())
         limits = np.iinfo(np.int64)
         if low < limits.min or high > limits.max:
@@ -85,6 +75,14 @@ def _time_values_to_tensor(values) -> torch.Tensor:
             )
         # one dtype for all series, because torch can't stack int64 with uint64
         values = values.astype(np.int64)
+    elif kind in ("floating", "mixed-integer-float", "decimal"):
+        if values.dtype == object:
+            values = values.astype(np.float64)
+    else:
+        raise ValueError(
+            "time values must be numbers, datetimes, timedeltas or periods, "
+            f"but got {kind} values"
+        )
     return torch.as_tensor(values)
 
 

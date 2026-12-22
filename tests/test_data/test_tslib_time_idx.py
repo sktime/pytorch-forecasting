@@ -1,5 +1,7 @@
 """Tests for the time values in the windows of ``TslibDataModule``."""
 
+from datetime import datetime
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -110,17 +112,21 @@ def test_time_values_to_tensor(values, expected, dtype):
     [
         (pd.to_datetime(["2024-01-01", None, *["2024-01-03"] * 4]), "missing"),
         ([0.0, np.nan, 2.0, 3.0, 4.0, 5.0], "missing"),
-        (
-            np.arange("2300-01-01", "2300-01-07", dtype="datetime64[D]").astype(
-                "datetime64[s]"
-            ),
-            "int64 nanoseconds",
-        ),
+        ([datetime(2300, 1, i) for i in range(1, 7)], "int64 nanoseconds"),
         ([2**63 + i for i in range(6)], "must fit int64"),
         ([10**30 + i for i in range(6)], "must fit int64"),
         ([f"2024-01-0{i}" for i in range(1, 7)], "got string values"),
+        ([str(i) for i in range(6)], "got string values"),
     ],
-    ids=["nat", "nan", "datetime_range", "uint64", "huge_int", "string"],
+    ids=[
+        "nat",
+        "nan",
+        "datetime_range",
+        "uint64",
+        "huge_int",
+        "string",
+        "numeric_string",
+    ],
 )
 def test_setup_rejects_invalid_time_values(times, message):
     """Invalid time values raise at setup, before the first batch is loaded."""
