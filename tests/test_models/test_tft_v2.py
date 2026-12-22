@@ -527,6 +527,45 @@ def test_failed_refit_preserves_previous_fitted_state(
     assert predictions.metadata.is_prediction
 
 
+def test_failed_checkpoint_refit_does_not_mutate_previous_loss(
+    forecaster_for_test, sample_pandas_data_for_test, monkeypatch
+):
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    _fit_forecaster(forecaster_for_test, data)
+    fitted_model = forecaster_for_test.model
+    fitted_loss = nn.Linear(1, 1)
+    fitted_model.loss = fitted_loss
+    fitted_state = fitted_loss.weight.detach().clone()
+    forecaster_for_test.ckpt_path = "checkpoint.ckpt"
+    forecaster_for_test._loaded_model_cfg = {
+        **forecaster_for_test.model_cfg,
+        "loss": fitted_loss,
+    }
+
+    model_cls = forecaster_for_test.get_cls()
+    monkeypatch.setattr(
+        model_cls,
+        "load_from_checkpoint",
+        classmethod(lambda cls, checkpoint_path, **kwargs: cls(**kwargs)),
+    )
+
+    class _MutatingTrainer(Trainer):
+        def fit(self, model, *args, **kwargs):
+            with torch.no_grad():
+                model.loss.weight.add_(1)
+            raise RuntimeError("intentional failure from trainer.fit")
+
+    with pytest.raises(RuntimeError, match="intentional failure from trainer.fit"):
+        forecaster_for_test.fit(
+            data,
+            trainer=_MutatingTrainer(**TRAINER_KWARGS_TEST),
+            save_ckpt=False,
+        )
+
+    assert forecaster_for_test.model is fitted_model
+    assert torch.equal(fitted_loss.weight, fitted_state)
+
+
 def test_predict_after_failed_initial_fit_raises(
     forecaster_for_test, sample_pandas_data_for_test
 ):

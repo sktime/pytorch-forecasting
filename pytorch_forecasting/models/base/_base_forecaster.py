@@ -179,7 +179,9 @@ class BaseForecaster(_BasePtObject_v2):
         model_cls = self.get_cls()
         if self.ckpt_path:
             return model_cls.load_from_checkpoint(
-                self.ckpt_path, metadata=metadata, **self._loaded_model_cfg
+                self.ckpt_path,
+                metadata=metadata,
+                **copy.deepcopy(self._loaded_model_cfg),
             )
         return model_cls(**copy.deepcopy(self.model_cfg), metadata=metadata)
 
