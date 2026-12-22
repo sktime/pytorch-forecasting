@@ -19,9 +19,9 @@ eagerly load dependencies that may be unavailable.
 
 ## Model and forecaster
 
-`MyModel` in `model.py` contains the network and implements `forward`. Its legacy
-`_pkg()` linkage returns the associated forecaster class, `MyModelForecaster`; it
-does not return a separate model-package class. `forward()` accepts the input
+`MyModel` in `model.py` contains the network and implements `forward`. Its
+`_forecaster()` method returns the associated forecaster class,
+`MyModelForecaster`, exposed through the public `forecaster` property. `forward()` accepts the input
 dictionary produced by the selected datamodule and returns a dictionary containing
 the `"prediction"` tensor used by the base model and loss.
 
@@ -79,7 +79,7 @@ by the forecaster and derive required network dimensions from it. Implement
 `forward()` for the selected data module's inputs and return the prediction tensor
 under the `"prediction"` key. Document the input keys and tensor shapes.
 
-Update `_pkg()` to return the corresponding forecaster. Add documented helper
+Update `_forecaster()` to return the corresponding forecaster. Add documented helper
 methods for architecture-specific logic without overriding other private base
 methods. Put reusable custom layers in the appropriate layers module when
 contributing them to the library.
@@ -94,8 +94,8 @@ model's `forward`.
 When a custom module is needed, subclass `BaseTimeSeriesDataModule`, not
 `LightningDataModule` directly. The base class owns data attachment with `with_data`,
 metadata access, split setup, and dataloader creation. Implement its data-format hooks:
-`_prepare_metadata`, `_preprocess_data`, `_create_windows`, `_build_dataset`, and the
-static `collate_fn`. Inherit the base constructor unless the subclass needs additional
+`_prepare_metadata`, `_inverse_transform_target`, `_preprocess_data`,
+`_create_windows`, `_build_dataset`, and the static `collate_fn`. Inherit the base constructor unless the subclass needs additional
 configuration. If you override it, expose configurable base options as explicit
 parameters rather than hiding them in `**kwargs`, and pass supported base options to
 `super().__init__`. Store any subclass-specific options as same-named attributes
@@ -107,7 +107,9 @@ The private dataset should implement `__len__` and `__getitem__`. Each item is a
 Follow the signatures and tensor format expected by the selected base module and model.
 
 Document how `_prepare_metadata()` derives each model dimension and feature group,
-the transformations performed by `_preprocess_data()`, and the valid windows
+the transformations performed by `_preprocess_data()`, how
+`_inverse_transform_target()` restores predictions to their original units,
+and the valid windows
 enumerated by `_create_windows()`. `_build_dataset()` connects those windows to the
 private dataset. Keep `__getitem__()` and `collate_fn()` consistent about sample
 keys, target layout, padding, and length information. The inherited `metadata`
@@ -124,7 +126,7 @@ implement its distribution-specific hooks as needed.
 ## Validate an extension
 
 Implement test parameters for the forecaster and keep default configurations small.
-Place the model and forecaster in an importable package, ensure the model's `_pkg()`
+Place the model and forecaster in an importable package, ensure the model's `_forecaster()`
 returns that forecaster, and expose the forecaster to the v2 estimator checks. Run the
 v2 estimator suite and the generic estimator checks:
 

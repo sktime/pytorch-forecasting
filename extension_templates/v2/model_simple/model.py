@@ -12,7 +12,7 @@ How to use this template:
 - Initialize architecture-specific layers after reading required dimensions from
   ``metadata``.
 - Add helper methods for architecture-specific logic. Do not override private
-  ``BaseModel`` methods other than the required ``_pkg`` linkage; prefix custom
+  ``BaseModel`` methods other than the required ``_forecaster`` linkage; prefix custom
   helper methods with ``_custom`` where practical.
 - Import optional dependencies inside methods rather than at module level.
 - Run the v2 forecaster checks after implementing the linked forecaster.
@@ -20,10 +20,8 @@ How to use this template:
 Required interfaces:
     forward - return a dict containing the "prediction" tensor in the shape and
         target layout expected by the selected datamodule and loss.
-    _pkg - return the linked BaseForecaster subclass. BaseModel currently exposes
-        this through its legacy ``pkg`` class property; the name does not mean that
-        this method should return a model-package class. Do not add ``model_pkg.py``
-        or a separate package wrapper.
+    _forecaster - return the linked BaseForecaster subclass. BaseModel exposes
+        this through its public ``forecaster`` class property.
 
 The linked forecaster template is in ``model_forecaster.py``. It replaces the
 legacy ``model_pkg.py`` template and defines the estimator and data interfaces.
@@ -103,12 +101,8 @@ class MyModel(BaseModel):
         # the required dimensions from self.metadata.
 
     @classmethod
-    def _pkg(cls):
-        """Return the BaseForecaster subclass linked to this model.
-
-        BaseModel exposes this class through its legacy ``pkg`` linkage; the
-        linked class is now a forecaster, not a model-package class.
-        """
+    def _forecaster(cls):
+        """Return the BaseForecaster subclass linked to this model."""
         # TODO: Update the module path and class name when copying the template.
         from pytorch_forecasting.models.my_model.model_forecaster import (
             MyModelForecaster,

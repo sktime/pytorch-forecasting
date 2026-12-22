@@ -15,6 +15,7 @@ How to use this implementation template to implement a new data module:
 
 Mandatory hooks to implement:
     _prepare_metadata - derive the metadata required by the model constructor.
+    _inverse_transform_target - restore predictions to the original target units.
     _preprocess_data - preprocess one series for dataset consumption.
     _create_windows - define forecast windows over selected series.
     _build_dataset - construct the private dataset for those windows.
@@ -81,6 +82,29 @@ class MyDataModule(BaseTimeSeriesDataModule):
             metadata argument. The base property caches this result.
         """
         raise NotImplementedError("Derive model metadata for this data module.")
+
+    def _inverse_transform_target(
+        self,
+        y: torch.Tensor | list[torch.Tensor],
+        windows: list[tuple[int, int, int, int]],
+    ) -> torch.Tensor | list[torch.Tensor]:
+        """Map model outputs back to the original target units.
+
+        Parameters
+        ----------
+        y : torch.Tensor or list of torch.Tensor
+            Model outputs, with one tensor per target for multiple targets.
+        windows : list of tuple
+            Window descriptors aligned with the first dimension of the outputs.
+
+        Returns
+        -------
+        torch.Tensor or list of torch.Tensor
+            Outputs in the original target units, preserving shape and type.
+        """
+        # Undo target normalization using the corresponding window parameters.
+        # If no target normalization is applied, return y unchanged.
+        raise NotImplementedError("Restore predictions to original target units.")
 
     # Mandatory: define preprocessing for a single series.
     def _preprocess_data(self, series_idx: int | torch.Tensor) -> dict[str, Any]:

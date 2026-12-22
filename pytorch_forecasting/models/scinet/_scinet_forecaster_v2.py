@@ -11,13 +11,13 @@ from pytorch_forecasting.models.base._base_forecaster import BaseForecaster
 
 
 class SCINetForecaster(BaseForecaster):
-    """SCINet forecaster (v2).
+    """SCINet forecaster.
 
     Parameters
     ----------
     num_stacks : int, default=1
         Number of stacked SCITree modules.
-    num_levels : int, default=3
+    num_levels : int, default=1
         Depth of the binary decomposition tree.
         Input sequence length must satisfy
         ``context_length % (2 ** num_levels) == 0``.
@@ -64,7 +64,7 @@ class SCINetForecaster(BaseForecaster):
     def __init__(
         self,
         num_stacks: int = 1,
-        num_levels: int = 3,
+        num_levels: int = 1,
         hid_size: int = 1,
         kernel_size: int = 5,
         dropout: float = 0.5,
@@ -150,9 +150,6 @@ class SCINetForecaster(BaseForecaster):
         -------
         params : list of dict
             Parameters to create testing instances of the class.
-            Each dict is passed as ``model_cfg`` to the package constructor.
-            The key ``"datamodule_cfg"`` inside each dict is forwarded to
-            the datamodule constructor.
         """
         from pytorch_forecasting.metrics import MAE, SMAPE
 

@@ -12,7 +12,7 @@ How to use this implementation template to implement a new forecaster:
 - fill in code for mandatory methods, and optionally for optional methods
 - update the tags, parameter descriptions, and module and class docstrings
 - import the model and data-module classes inside their respective class methods
-- link the model to this forecaster through the model's existing _pkg method
+- link the model to this forecaster through the model's _forecaster method
 - once complete: use as a local library, or contribute to pytorch-forecasting via PR
 
 Mandatory methods to implement:
