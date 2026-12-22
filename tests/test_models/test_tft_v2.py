@@ -594,6 +594,56 @@ def test_interrupted_refit_preserves_state(
     assert forecaster_for_test.predict(data).metadata.is_prediction
 
 
+def test_refit_builds_independent_loss_instance(
+    forecaster_for_test, sample_pandas_data_for_test
+):
+    from pytorch_forecasting.metrics import MAE
+
+    loss = MAE()
+    forecaster = TFTForecaster(loss=loss, datamodule=forecaster_for_test.datamodule)
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+
+    _fit_forecaster(forecaster, data)
+    first_model = forecaster.model
+    _fit_forecaster(forecaster, data)
+
+    assert first_model.loss is not loss
+    assert forecaster.model.loss is not first_model.loss
+
+
+def test_interrupt_swallowed_by_lightning_keeps_previous_state(
+    forecaster_for_test, sample_pandas_data_for_test
+):
+    from lightning.pytorch.trainer.states import TrainerStatus
+
+    class _SwallowingTrainer(Trainer):
+        def fit(self, *args, **kwargs):
+            self.state.status = TrainerStatus.INTERRUPTED
+
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    _fit_forecaster(forecaster_for_test, data)
+    previous_state = (
+        forecaster_for_test.model,
+        forecaster_for_test.datamodule_,
+        forecaster_for_test.trainer_,
+    )
+    trainer = _SwallowingTrainer(
+        max_epochs=1,
+        limit_train_batches=1,
+        limit_val_batches=1,
+        enable_checkpointing=False,
+        **TRAINER_KWARGS_TEST,
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        forecaster_for_test.fit(data, trainer=trainer, save_ckpt=False)
+
+    assert forecaster_for_test._is_fitted
+    assert forecaster_for_test.model is previous_state[0]
+    assert forecaster_for_test.datamodule_ is previous_state[1]
+    assert forecaster_for_test.trainer_ is previous_state[2]
+
+
 def test_refit_artifacts_describe_new_datamodule(forecaster_for_test, tmp_path):
     """Save metadata for the datamodule used by the latest fit."""
 

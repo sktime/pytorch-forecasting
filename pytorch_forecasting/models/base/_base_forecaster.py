@@ -1,3 +1,4 @@
+import copy
 import inspect
 from pathlib import Path
 import pickle
@@ -180,7 +181,7 @@ class BaseForecaster(_BasePtObject_v2):
             return model_cls.load_from_checkpoint(
                 self.ckpt_path, metadata=metadata, **self._loaded_model_cfg
             )
-        return model_cls(**self.model_cfg, metadata=metadata)
+        return model_cls(**copy.deepcopy(self.model_cfg), metadata=metadata)
 
     def _build_datamodule(self, data: TimeSeries) -> LightningDataModule:
         """Attach ``data`` to the configured datamodule, with no fitted transforms."""
@@ -364,6 +365,8 @@ class BaseForecaster(_BasePtObject_v2):
             trainer_.callbacks.append(checkpoint_cb)
 
         trainer_.fit(model, datamodule=datamodule, **trainer_fit_kwargs)
+        if trainer_.interrupted:
+            raise KeyboardInterrupt("fit was interrupted before training finished")
         self.datamodule_ = datamodule
         self.model = model
         self.trainer_ = trainer_
