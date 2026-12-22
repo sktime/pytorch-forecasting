@@ -210,17 +210,7 @@ class PatchTST(BaseModelWithCovariates):
             + 1
         )
 
-        self.n_quantiles = 1
-        if isinstance(loss, QuantileLoss):
-            self.n_quantiles = len(loss.quantiles)
-        elif isinstance(loss, MultiLoss):
-            # For multi-target, check if any is QuantileLoss
-            if any(isinstance(l, QuantileLoss) for l in loss.losses):
-                # Assume all are QuantileLoss with same quantiles if one is
-                for l in loss.losses:
-                    if isinstance(l, QuantileLoss):
-                        self.n_quantiles = len(l.quantiles)
-                        break
+        self.n_quantiles = self._resolve_n_quantiles(loss)
 
         # Architecture components
         self.patch_embedding = PatchEmbedding(
@@ -250,6 +240,22 @@ class PatchTST(BaseModelWithCovariates):
             head_dropout=self.hparams.head_dropout,
             n_quantiles=self.n_quantiles,
         )
+
+    @staticmethod
+    def _resolve_n_quantiles(loss) -> int:
+        """Resolve trailing prediction width needed by ``loss`` or ``loss.metrics``."""
+        if isinstance(loss, QuantileLoss):
+            return len(loss.quantiles)
+        if isinstance(loss, MultiLoss):
+            return max(
+                (
+                    len(sub_loss.quantiles)
+                    for sub_loss in loss.metrics
+                    if isinstance(sub_loss, QuantileLoss)
+                ),
+                default=1,
+            )
+        return 1
 
     @property
     def decoder_covariate_size(self) -> int:
@@ -357,6 +363,19 @@ class PatchTST(BaseModelWithCovariates):
 
         if self.output_dim == 1:
             prediction = prediction[..., 0, :]
+        elif isinstance(self.loss, MultiLoss):
+            # Output format for multi-targets is a list of tensors; slice each target
+            # to the trailing channel count expected by its corresponding metric.
+            prediction = [
+                prediction[
+                    ...,
+                    idx,
+                    : len(sub_loss.quantiles)
+                    if isinstance(sub_loss, QuantileLoss)
+                    else 1,
+                ]
+                for idx, sub_loss in enumerate(self.loss.metrics)
+            ]
         else:
             # output format for multi-targets is a list of tensors
             prediction = [prediction[..., i, :] for i in range(self.output_dim)]

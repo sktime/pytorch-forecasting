@@ -271,15 +271,9 @@ class TimeXer(BaseModelWithCovariates):
         if enc_in is None:
             self.enc_in = len(self.reals)
 
-        # NOTE: assume point prediction as default here,
-        # with single median quantile being the point prediction.
-        # hence self.n_quantiles = 1 for point predictions.
-        self.n_quantiles = 1
-
-        # set n_quantiles to the length of the quantiles list passed
-        # into the "quantiles" parameter when QuantileLoss is used.
-        if isinstance(loss, QuantileLoss):
-            self.n_quantiles = len(loss.quantiles)
+        # Default output width is 1 for point losses; QuantileLoss and MultiLoss
+        # inspect child metrics to size the FlattenHead quantile dimension.
+        self.n_quantiles = self._resolve_n_quantiles(loss)
 
         if hidden_size % n_heads != 0:
             raise ValueError(
@@ -354,6 +348,22 @@ class TimeXer(BaseModelWithCovariates):
             n_quantiles=self.n_quantiles,
         )
 
+    @staticmethod
+    def _resolve_n_quantiles(loss) -> int:
+        """Resolve trailing prediction width needed by ``loss`` or ``loss.metrics``."""
+        if isinstance(loss, QuantileLoss):
+            return len(loss.quantiles)
+        if isinstance(loss, MultiLoss):
+            return max(
+                (
+                    len(sub_loss.quantiles)
+                    for sub_loss in loss.metrics
+                    if isinstance(sub_loss, QuantileLoss)
+                ),
+                default=1,
+            )
+        return 1
+
     @classmethod
     def from_dataset(
         cls,
@@ -387,6 +397,11 @@ class TimeXer(BaseModelWithCovariates):
                 "prediction_length": dataset.max_prediction_length,
             }
         )
+
+        # Infer multivariate ("M") mode automatically for multi-target datasets
+        # unless the caller explicitly configured `features`.
+        if "features" not in new_kwargs and len(dataset.target_names) > 1:
+            new_kwargs["features"] = "M"
 
         new_kwargs.update(cls.deduce_default_output_parameters(dataset, kwargs, MAE()))
 
@@ -563,6 +578,17 @@ class TimeXer(BaseModelWithCovariates):
             # for multi-target forecasting, the output is a list of tensors.
             if len(target_positions) == 1:
                 prediction = prediction[..., 0, :]
+            elif isinstance(self.loss, MultiLoss):
+                prediction = [
+                    prediction[
+                        ...,
+                        idx,
+                        : len(sub_loss.quantiles)
+                        if isinstance(sub_loss, QuantileLoss)
+                        else 1,
+                    ]
+                    for idx, sub_loss in enumerate(self.loss.metrics)
+                ]
             else:
                 prediction = [prediction[..., i, :] for i in target_indices]
             prediction = self.transform_output(
