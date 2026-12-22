@@ -39,25 +39,52 @@ def _as_int64_ns(index) -> np.ndarray:
 def _time_values_to_tensor(values) -> torch.Tensor:
     """Convert time values of a series to a tensor.
 
-    Numeric time indices are kept as they are. ``torch.as_tensor`` rejects datetimes,
-    which ``TimeSeries`` returns as ``datetime64`` arrays of any unit, or as an object
-    array of ``Timestamp`` for timezone-aware times. These become int64 nanoseconds
-    since the epoch (UTC), so the values don't depend on the unit or time zone.
-    Timedeltas become int64 nanoseconds too.
+    ``TimeSeries`` returns datetimes as ``datetime64`` arrays of any unit, or as an
+    object array of ``Timestamp`` for timezone-aware times. These become int64
+    nanoseconds since the epoch (UTC), so the values don't depend on the unit or time
+    zone. Timedeltas become int64 nanoseconds too. Periods become their ordinals, so
+    consecutive periods are 1 apart. Integers become int64 and floats are kept.
+
+    Raises
+    ------
+    ValueError
+        If a value is missing, isn't one of these types or doesn't fit int64.
     """
     values = np.asarray(values)
+    if pd.isna(values).any():
+        raise ValueError("time values must not be missing, but some are NaT or NaN")
+
     if values.dtype == object:
         inferred = pd.api.types.infer_dtype(values, skipna=False)
         if inferred in ("datetime", "datetime64", "date"):
-            return torch.as_tensor(_as_int64_ns(pd.DatetimeIndex(values)))
-        if inferred in ("timedelta", "timedelta64"):
-            return torch.as_tensor(_as_int64_ns(pd.TimedeltaIndex(values)))
-        # numbers stored with object dtype
-        return torch.as_tensor(pd.to_numeric(pd.Series(values)).to_numpy())
-    if values.dtype.kind == "M":
-        return torch.as_tensor(_as_int64_ns(pd.DatetimeIndex(values)))
-    if values.dtype.kind == "m":
-        return torch.as_tensor(_as_int64_ns(pd.TimedeltaIndex(values)))
+            # with utc=True, the UTC offset can differ between values
+            values = _as_int64_ns(pd.to_datetime(values, utc=True))
+        elif inferred in ("timedelta", "timedelta64"):
+            values = _as_int64_ns(pd.TimedeltaIndex(values))
+        elif inferred == "period":
+            values = pd.PeriodIndex(values).asi8
+        elif inferred != "integer":  # e.g. floats stored with object dtype
+            try:
+                values = pd.to_numeric(pd.Series(values)).to_numpy()
+            except (TypeError, ValueError) as err:
+                raise ValueError(
+                    "time values must be numbers, datetimes, timedeltas or periods, "
+                    f"but got {inferred} values"
+                ) from err
+    elif values.dtype.kind == "M":
+        values = _as_int64_ns(pd.DatetimeIndex(values))
+    elif values.dtype.kind == "m":
+        values = _as_int64_ns(pd.TimedeltaIndex(values))
+
+    if values.dtype.kind in "iuO":  # integers can also be stored with object dtype
+        low, high = int(values.min()), int(values.max())
+        limits = np.iinfo(np.int64)
+        if low < limits.min or high > limits.max:
+            raise ValueError(
+                f"integer time values must fit int64, but got {low} to {high}"
+            )
+        # one dtype for all series, because torch can't stack int64 with uint64
+        values = values.astype(np.int64)
     return torch.as_tensor(values)
 
 
@@ -134,9 +161,10 @@ class _TslibDataset(Dataset):
             * ``groups`` : torch.Tensor of shape (1,)
                 Group identifier for the time series instance.
             * ``history_time_idx`` : torch.Tensor of shape (context_length,)
-                Time indices for the encoder sequence.
+                Values of the time column for the encoder sequence. Datetimes are
+                int64 nanoseconds since the epoch (UTC), periods are ordinals.
             * ``future_time_idx`` : torch.Tensor of shape (prediction_length,)
-                Time indices for the decoder sequence.
+                Values of the time column for the decoder sequence.
             * ``prediction_start_idx`` : torch.Tensor of shape (1,)
                 First position within the series that the future window predicts.
             * ``history_target`` : torch.Tensor of shape (context_length,)
@@ -701,6 +729,9 @@ class TslibDataModule(BaseTimeSeriesDataModule):
 
             if sequence_length < min_seq_length:
                 continue
+
+            # raise for invalid time values here, not when a window is loaded
+            _time_values_to_tensor(sample["t"])
 
             effective_min_prediction_idx = self.context_length
 

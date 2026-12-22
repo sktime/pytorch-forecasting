@@ -308,6 +308,51 @@ def test_forward_with_non_integer_time_column(sample_multivariate_data, to_time)
     assert torch.isfinite(predictions).all()
 
 
+def test_time_index_is_relative_to_the_window(basic_metadata):
+    """Large time values must not hide the covariates, so evenly spaced windows give
+    the same forecast whatever their time values, while uneven gaps are visible."""
+    torch.manual_seed(0)
+    model = TimeXer(
+        loss=MAE(),
+        hidden_size=16,
+        n_heads=2,
+        e_layers=1,
+        d_ff=32,
+        patch_length=4,
+        metadata=basic_metadata,
+    ).eval()
+    n_features = basic_metadata["n_features"]
+    covariates = torch.randn(2, 12, n_features["continuous"])
+    target = torch.randn(2, 12, n_features["target"])
+
+    def forecast(time_idx, covariates=covariates):
+        x = {
+            "history_cont": covariates,
+            "history_target": target,
+            "history_time_idx": time_idx.repeat(2, 1),
+        }
+        with torch.no_grad():
+            return model(x)["prediction"]
+
+    positions = torch.arange(12)
+    expected = forecast(positions)
+    start = pd.Timestamp("2024-01-01").value
+    for time_idx in [
+        100_000 + 7 * positions,
+        0.5 * positions.double(),
+        start + 10**9 * positions,  # datetimes that are 1 second apart
+    ]:
+        torch.testing.assert_close(forecast(time_idx), expected)
+
+    gap = positions + 5 * (positions > 6)
+    assert not torch.allclose(forecast(start + 10**9 * gap), expected)
+    # all time values are equal
+    assert torch.isfinite(forecast(torch.zeros(12, dtype=torch.int64))).all()
+
+    seconds = start + 10**9 * positions
+    assert not torch.allclose(forecast(seconds, covariates + 1), expected)
+
+
 def test_quantile_predictions(basic_metadata):
     """Test quantile predictions with TimeXer model."""
 

@@ -20,6 +20,30 @@ from torch.optim import Optimizer
 from pytorch_forecasting.models.base._tslib_base_model_v2 import TslibBaseModel
 
 
+def _to_average_steps(time_idx: torch.Tensor) -> torch.Tensor:
+    """Count time from the start of each window, in average steps of the window.
+
+    Evenly spaced windows become ``0, 1, 2, ...`` and other windows keep the
+    proportions of their gaps. Raw time values can be too large for the model. Datetimes
+    are nanoseconds of about 1.7e18, which hide the covariates in the attention and lose
+    gaps of seconds in float32.
+
+    Parameters
+    ----------
+    time_idx : torch.Tensor
+        Time values of shape [batch_size, time_steps].
+
+    Returns
+    -------
+    torch.Tensor
+        Float tensor of the same shape.
+    """
+    # subtract before the conversion to float, as it is exact for integers
+    offset = (time_idx - time_idx[:, :1]).float()
+    step = offset.abs().amax(dim=1, keepdim=True) / max(time_idx.shape[1] - 1, 1)
+    return offset / step.masked_fill(step == 0, 1)
+
+
 class TimeXer(TslibBaseModel):
     """
     An implementation of TimeXer model for v2 of pytorch-forecasting.
@@ -289,11 +313,10 @@ class TimeXer(TslibBaseModel):
 
         if history_time_idx is not None and history_time_idx.dim() == 2:
             # change [batch_size, time_steps] to [batch_size, time_steps, features]
-            history_time_idx = history_time_idx.unsqueeze(-1)
+            history_time_idx = _to_average_steps(history_time_idx).unsqueeze(-1)
         if history_time_idx is not None:
             # the embedding concatenates the time index with the covariates, so it
-            # needs their dtype (a float64 time column would otherwise promote the
-            # input to float64 for a float32 layer)
+            # needs their dtype
             history_time_idx = history_time_idx.to(history_cont.dtype)
 
         # v2 convention:
