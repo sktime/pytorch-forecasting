@@ -343,6 +343,8 @@ def test_time_index_is_relative_to_the_window(basic_metadata):
         start + 10**9 * positions,  # datetimes that are 1 second apart
         -9 * 10**18 + 9 * 10**17 * positions,  # the span exceeds int64
         1e38 * positions.double(),  # the span exceeds float32
+        5e37 * (positions - 5).float(),  # so does this one, with values in its range
+        1e307 * (2 * positions - 11).double(),  # the span exceeds float64
         (2.0**13 * (positions - 7)).half(),  # the span exceeds float16
     ]:
         torch.testing.assert_close(forecast(time_idx), expected)
