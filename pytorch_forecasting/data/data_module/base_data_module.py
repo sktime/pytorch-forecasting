@@ -219,6 +219,19 @@ class BaseTimeSeriesDataModule(LightningDataModule):
         _check_type(data, TimeSeries, "data", hint=_WRAP_HINT)
         return type(self)(time_series=data, **self._init_kwargs)
 
+    def inverse_transform_predictions(
+        self, predictions: torch.Tensor, inputs: dict[str, Any]
+    ) -> torch.Tensor:
+        """Return a batch of forecasts in the original target units, if supported."""
+        return predictions
+
+    def get_state(self) -> dict[str, Any]:
+        """Return fitted preprocessing state, excluding the data and its windows."""
+        return {}
+
+    def load_state(self, state: dict[str, Any]) -> None:
+        """Restore preprocessing state returned by ``get_state()``."""
+
     @property
     def metadata(self):
         """Shapes and key information the model needs, computed once.

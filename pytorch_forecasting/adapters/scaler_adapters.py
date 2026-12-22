@@ -158,6 +158,30 @@ class ScalerAdapter:
 
         return self._strategy.transform(self._scaler, prepared, data, X)
 
+    def inverse_transform(
+        self, data: ArrayLike, X: pd.DataFrame | None = None
+    ) -> torch.Tensor:
+        """Restore the original scale for numeric targets.
+
+        The leading axis indexes samples or forecast windows. For multiple
+        targets, the last axis indexes targets. Pass one row of group columns
+        per sample when using a group normalizer.
+        """
+        tensor = _to_tensor(data)
+        if self._scaler is None or tensor.numel() == 0:
+            return tensor
+        if self.is_multi:
+            if tensor.ndim < 2 or tensor.shape[-1] != len(self._sub_adapters):
+                raise ValueError("The last axis must match the number of normalizers.")
+            return torch.stack(
+                [
+                    adapter.inverse_transform(tensor[..., idx], X)
+                    for idx, adapter in enumerate(self._sub_adapters)
+                ],
+                dim=-1,
+            )
+        return self._strategy.inverse_transform(self._scaler, tensor, X)
+
     def fit_transform(self, data: ArrayLike, X: pd.DataFrame = None) -> torch.Tensor:
         return self.fit(data, X).transform(data, X)
 
