@@ -392,12 +392,13 @@ class TimeSeries(Dataset):
             )
 
         if weight:
-            if self.data_future is not None and self.weight in self.data_future.columns:
+            # PyTorch wants writeable arrays
+            data_weight_vals = data[weight].to_numpy(copy=True)
+            if data_future is not None:
                 weights_merged = np.full(num_timepoints, np.nan)
                 for i, t in enumerate(data_vals):
                     idx = current_time_indices[t]
-                    # PyTorch wants writeable arrays
-                    weights_merged[idx] = data[weight].to_numpy(copy=True)[i]
+                    weights_merged[idx] = data_weight_vals[i]
 
                 for i, t in enumerate(data_fut_vals):
                     if t in current_time_indices and self.weight in future_data.columns:
@@ -408,8 +409,7 @@ class TimeSeries(Dataset):
                 result["weights"] = torch.tensor(weights_merged, dtype=torch.float32)
             else:
                 result["weights"] = torch.tensor(
-                    # PyTorch wants writeable arrays
-                    data[self.weight].to_numpy(copy=True),
+                    data_weight_vals,
                     dtype=torch.float32,
                 )
 
