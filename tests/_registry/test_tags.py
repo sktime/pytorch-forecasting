@@ -47,3 +47,37 @@ def test_tag_register_type():
 
     assert OBJECT_TAG_TABLE.shape[0] == len(OBJECT_TAG_REGISTER)
     assert set(OBJECT_TAG_LIST) == {tag[0] for tag in OBJECT_TAG_REGISTER}
+
+
+def test_forecaster_capability_tag_defaults():
+    """Forecaster base classes default capability:* tags to False, not None."""
+    from pytorch_forecasting.models.base._base_object import (
+        _BasePtForecaster,
+        _BasePtObject_common,
+        _BasePtObject_v2,
+    )
+
+    capability_tags = [
+        "capability:exogenous",
+        "capability:multivariate",
+        "capability:pred_int",
+        "capability:flexible_history_length",
+        "capability:cold_start",
+    ]
+
+    for base_cls in (_BasePtObject_common, _BasePtForecaster, _BasePtObject_v2):
+        for tag in capability_tags:
+            assert base_cls.get_class_tag(tag) is False
+
+    class _DummyV1(_BasePtForecaster):
+        _tags = {"capability:exogenous": True}
+
+    class _DummyV2(_BasePtObject_v2):
+        pass
+
+    assert _DummyV1.get_class_tag("capability:exogenous") is True
+    for tag in capability_tags[1:]:
+        assert _DummyV1.get_class_tag(tag) is False
+
+    for tag in capability_tags:
+        assert _DummyV2.get_class_tag(tag) is False
