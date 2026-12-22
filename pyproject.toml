@@ -70,8 +70,8 @@ tuning = [
   "statsmodels",
 ]
 
-  # TODO v1.10.0: Check if the wheels for python 3.15 are released and we can
-  # this bar
+# TODO v1.10.0: Check if the wheels for python 3.15 are released and we can
+# this bar
 mqf2 = ["cpflows; python_version < '3.15'"]
 
 # the graph set is not currently used within pytorch-forecasting
