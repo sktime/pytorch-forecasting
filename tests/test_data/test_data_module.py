@@ -95,6 +95,38 @@ def data_module(sample_timeseries_data):
     return dm
 
 
+@pytest.fixture
+def time_series_metadata(data_module):
+    """Metadata of the data module."""
+    return data_module.time_series_metadata
+
+
+@pytest.fixture
+def known_cat_count(time_series_metadata):
+    """Number of known categorical features."""
+    return len(
+        [
+            col
+            for col in time_series_metadata["cols"]["x"]
+            if time_series_metadata["col_type"].get(col) == "C"
+            and time_series_metadata["col_known"].get(col) == "K"
+        ]
+    )
+
+
+@pytest.fixture
+def known_cont_count(time_series_metadata):
+    """Number of known continuous features."""
+    return len(
+        [
+            col
+            for col in time_series_metadata["cols"]["x"]
+            if time_series_metadata["col_type"].get(col) == "F"
+            and time_series_metadata["col_known"].get(col) == "K"
+        ]
+    )
+
+
 def test_init(sample_timeseries_data):
     """Test the initialization of the data module.
 
@@ -205,7 +237,7 @@ def test_dataloader_creation(data_module):
     assert predict_loader.batch_size == data_module.batch_size
 
 
-def test_processed_dataset(data_module):
+def test_processed_dataset(data_module, known_cat_count, known_cont_count):
     """Test the internal ProcessedEncoderDecoderDataset class.
 
     Verifies sample structure and tensor dimensions for encoder/decoder inputs."""
@@ -238,32 +270,13 @@ def test_processed_dataset(data_module):
     assert x["encoder_cat"].shape[0] == data_module.max_encoder_length
     assert x["decoder_cat"].shape[0] == data_module.max_prediction_length
 
-    metadata = data_module.time_series_metadata
-    known_cat_count = len(
-        [
-            col
-            for col in metadata["cols"]["x"]
-            if metadata["col_type"].get(col) == "C"
-            and metadata["col_known"].get(col) == "K"
-        ]
-    )
-
-    known_cont_count = len(
-        [
-            col
-            for col in metadata["cols"]["x"]
-            if metadata["col_type"].get(col) == "F"
-            and metadata["col_known"].get(col) == "K"
-        ]
-    )
-
     assert x["decoder_cat"].shape[1] == known_cat_count
     assert x["decoder_cont"].shape[1] == known_cont_count
 
     assert y.shape[0] == data_module.max_prediction_length
 
 
-def test_collate_fn(data_module):
+def test_collate_fn(data_module, known_cat_count, known_cont_count):
     """Test the collate function that combines batch samples.
 
     Ensures proper stacking of dictionary keys and batch outputs."""
@@ -277,32 +290,13 @@ def test_collate_fn(data_module):
     for key in x_batch:
         assert x_batch[key].shape[0] == batch_size
 
-    metadata = data_module.time_series_metadata
-    known_cat_count = len(
-        [
-            col
-            for col in metadata["cols"]["x"]
-            if metadata["col_type"].get(col) == "C"
-            and metadata["col_known"].get(col) == "K"
-        ]
-    )
-
-    known_cont_count = len(
-        [
-            col
-            for col in metadata["cols"]["x"]
-            if metadata["col_type"].get(col) == "F"
-            and metadata["col_known"].get(col) == "K"
-        ]
-    )
-
     assert x_batch["decoder_cat"].shape[2] == known_cat_count
     assert x_batch["decoder_cont"].shape[2] == known_cont_count
     assert y_batch.shape[0] == batch_size
     assert y_batch.shape[1] == data_module.max_prediction_length
 
 
-def test_full_dataloader_iteration(data_module):
+def test_full_dataloader_iteration(data_module, known_cat_count, known_cont_count):
     """Test a full iteration through the train dataloader.
 
     Confirms batch retrieval and tensor dimensions match configuration."""
@@ -314,25 +308,6 @@ def test_full_dataloader_iteration(data_module):
 
     assert x_batch["encoder_cat"].shape[0] == data_module.batch_size
     assert x_batch["encoder_cat"].shape[1] == data_module.max_encoder_length
-
-    metadata = data_module.time_series_metadata
-    known_cat_count = len(
-        [
-            col
-            for col in metadata["cols"]["x"]
-            if metadata["col_type"].get(col) == "C"
-            and metadata["col_known"].get(col) == "K"
-        ]
-    )
-
-    known_cont_count = len(
-        [
-            col
-            for col in metadata["cols"]["x"]
-            if metadata["col_type"].get(col) == "F"
-            and metadata["col_known"].get(col) == "K"
-        ]
-    )
 
     assert x_batch["decoder_cat"].shape[0] == data_module.batch_size
     assert x_batch["decoder_cat"].shape[2] == known_cat_count
