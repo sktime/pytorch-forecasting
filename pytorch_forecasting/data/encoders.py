@@ -711,10 +711,16 @@ class TorchNormalizer(
             if isinstance(y, (pd.Series)):
                 index = y.index
                 pandas_dtype = y.dtype
-                # PyTorch wants writeable arrays
-                y = y.to_numpy(copy=True)
+                # PyTorch requires writable arrays. Older pandas can export
+                # nullable numeric series as object arrays.
+                values = y.to_numpy(copy=True)
+                if values.dtype == object and hasattr(pandas_dtype, "numpy_dtype"):
+                    dtype = pandas_dtype.numpy_dtype
+                    if dtype.kind in "iub" and y.hasnans:
+                        dtype = np.dtype(float)
+                    values = y.to_numpy(dtype=dtype, copy=True, na_value=np.nan)
                 y_was = "pandas"
-                y = torch.as_tensor(y)
+                y = torch.as_tensor(values)
             elif isinstance(y, np.ndarray):
                 y_was = "numpy"
                 np_dtype = y.dtype
@@ -1019,7 +1025,10 @@ class GroupNormalizer(TorchNormalizer):
 
     def fit(self, y: pd.Series, X: pd.DataFrame):
         """
-        Determine scales for each group
+        Determine scales for each group.
+
+        Groups without a defined scale use the median of the group scales.
+        If no group scale is defined, use the global target scale.
 
         Parameters
         ----------
@@ -1034,6 +1043,13 @@ class GroupNormalizer(TorchNormalizer):
         """
         y = self.preprocess(y)
         eps = np.finfo(np.float16).eps
+
+        def fallback_parameters(norm):
+            parameters = norm.median().to_dict()
+            if pd.isna(parameters["scale"]):
+                parameters["scale"] = np.std(y) + eps
+            return parameters
+
         if len(self._groups) == 0:
             assert (
                 not self.scale_by_group
@@ -1106,7 +1122,8 @@ class GroupNormalizer(TorchNormalizer):
                     g: swap_parameters(norm) for g, norm in self.norm_.items()
                 }
             self.missing_ = {
-                group: scales.median().to_dict() for group, scales in self.norm_.items()
+                group: fallback_parameters(scales)
+                for group, scales in self.norm_.items()
             }
             # a group with a single observation has no standard deviation (NaN):
             # use the same fallback that ``get_norm`` uses in ``transform``
@@ -1150,7 +1167,7 @@ class GroupNormalizer(TorchNormalizer):
             if not self.center:  # swap center and scale
                 self.norm_["scale"] = self.norm_["center"] + eps
                 self.norm_["center"] = 0.0
-            self.missing_ = self.norm_.median().to_dict()
+            self.missing_ = fallback_parameters(self.norm_)
             # a group with a single observation has no standard deviation (NaN):
             # use the same fallback that ``get_norm`` uses in ``transform``
             self.norm_ = self.norm_.fillna(self.missing_)
@@ -1312,6 +1329,8 @@ class GroupNormalizer(TorchNormalizer):
                 params = self.norm_.loc[indexer].to_numpy()
             except (KeyError, TypeError):
                 params = np.asarray([self.missing_[name] for name in self.names])
+        if params.dtype == object:
+            params = params.astype(float)
         return params
 
     def get_norm(self, X: pd.DataFrame) -> pd.DataFrame:
@@ -1356,6 +1375,9 @@ class GroupNormalizer(TorchNormalizer):
                 .fillna(self.missing_)
                 .to_numpy()
             )
+        # Pandas can export nullable numeric columns as an object array.
+        if norm.dtype == object:
+            norm = norm.astype(float)
         return norm
 
 
