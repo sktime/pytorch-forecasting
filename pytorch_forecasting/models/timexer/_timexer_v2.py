@@ -41,11 +41,12 @@ def _to_average_steps(time_idx: torch.Tensor) -> torch.Tensor:
     # float32 for integers, and float64 for float64, which can exceed float32
     dtype = torch.promote_types(time_idx.dtype, torch.float32)
     start = time_idx[:, :1]
-    # subtracting integers is exact, but overflows int64 if the window is too wide.
-    # The rounded values are accurate enough for such large offsets
-    offset = (time_idx - start).to(dtype)
-    rounded = time_idx.to(dtype) - start.to(dtype)
-    offset = torch.where(rounded.abs() > 2**62, rounded, offset)
+    offset = time_idx.to(dtype) - start.to(dtype)
+    if not time_idx.is_floating_point():
+        # Subtracting integers is exact, but overflows int64 if the window is too wide.
+        # The rounded offsets are accurate enough for such wide windows
+        exact = (time_idx - start).to(dtype)
+        offset = torch.where(offset.abs() > 2**62, offset, exact)
     step = offset.abs().amax(dim=1, keepdim=True) / max(time_idx.shape[1] - 1, 1)
     return offset / step.masked_fill(step == 0, 1)
 

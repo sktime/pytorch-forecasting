@@ -51,7 +51,7 @@ def _time_values_to_tensor(values) -> torch.Tensor:
     Raises
     ------
     ValueError
-        If a value is missing, isn't one of these types or doesn't fit int64.
+        If a value is missing, infinite, too large for int64 or not of these types.
     """
     values = np.asarray(values)
     if pd.isna(values).any():
@@ -76,8 +76,15 @@ def _time_values_to_tensor(values) -> torch.Tensor:
         # one dtype for all series, because torch can't stack int64 with uint64
         values = values.astype(np.int64)
     elif kind in ("floating", "mixed-integer-float", "decimal"):
+        if kind == "mixed-integer-float":
+            # these must fit int64 too, because a window can consist of only integers
+            _time_values_to_tensor(
+                values[[isinstance(v, (int, np.integer)) for v in values]]
+            )
         if values.dtype == object:
             values = values.astype(np.float64)
+        if not np.isfinite(values).all():
+            raise ValueError("time values must be finite, but some are infinite")
     else:
         raise ValueError(
             "time values must be numbers, datetimes, timedeltas or periods, "
