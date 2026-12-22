@@ -2272,10 +2272,20 @@ class BaseModelWithCovariates(BaseModel):
             # plot averages
             if name in self.hparams.x_reals:
                 # create x
-                if name in to_list(self.dataset_parameters["target"]):
+                targets = self.target_names
+                target = name
+                if target not in targets:
+                    lags = self.dataset_parameters.get("lags") or {}
+                    source, _, _ = name.rpartition("_lagged_by_")
+                    if source in targets and any(
+                        name == f"{source}_lagged_by_{lag}"
+                        for lag in lags.get(source, ())
+                    ):
+                        target = source
+                if target in targets:
                     if isinstance(self.output_transformer, MultiNormalizer):
                         scaler = self.output_transformer.normalizers[
-                            self.dataset_parameters["target"].index(name)
+                            targets.index(target)
                         ]
                     else:
                         scaler = self.output_transformer
