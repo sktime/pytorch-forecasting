@@ -241,53 +241,112 @@ class BaseTimeSeriesDataModule(LightningDataModule):
         y: torch.Tensor | list[torch.Tensor],
         windows: list[tuple[int, int, int, int]],
     ) -> torch.Tensor | list[torch.Tensor]:
-        """Undo the target normalization of per-window outputs.
+        """Map model outputs back to the units of the original target.
+
+        ``prediction_columns`` calls this on the predict windows. A datamodule
+        that normalizes the target undoes that normalization here. One that
+        does not normalize the target returns ``y`` unchanged.
 
         Parameters
         ----------
         y : torch.Tensor or list of torch.Tensor
-            Outputs of shape ``(n_windows, prediction_length, ...)``, one entry
-            per target if there are several targets.
+            Model outputs of shape ``(n_windows, prediction_length, ...)``, or a
+            list with one such tensor per target.
         windows : list of tuple
-            ``(series_idx, start_idx, enc_length, pred_length)`` of each window,
-            aligned with the first axis of ``y``.
+            The windows ``y`` was predicted on, in the same order, as
+            ``(series_idx, start_idx, enc_length, pred_length)``. Use them to
+            look up per-series parameters, e.g. the group of each window for a
+            ``GroupNormalizer``.
 
         Returns
         -------
         torch.Tensor or list of torch.Tensor
-            ``y`` in the space of the original target, same shape as input.
+            ``y`` in the units of the original target, with the same shape and
+            type as the input.
         """
 
     def prediction_columns(self, prediction: torch.Tensor | list[torch.Tensor]) -> dict:
-        """Columns of the predictions on ``predict_windows``.
+        """Turn model outputs on the predict windows into labelled columns.
+
+        Call it after ``setup("predict")`` and a model run over
+        ``predict_dataloader()``. Each forecast step gets the group and time it
+        belongs to, and the target normalizer fitted in ``fit`` is undone, so
+        the values are in the units of the original target. Normalizers fitted
+        per window, such as ``EncoderNormalizer``, are not undone.
+        ``BaseForecaster.predict`` builds its result from these columns. Use the
+        method directly when you run the model outside a forecaster.
 
         Parameters
         ----------
         prediction : torch.Tensor or list of torch.Tensor
-            Model output of shape ``(n_windows, prediction_length, ...)``, one
-            entry per target if there are several targets, aligned with
-            ``predict_windows``.
+            Model output for every predict window, in the order of
+            ``predict_dataloader()``. Shape ``(n_windows, prediction_length)``
+            for point forecasts, ``(n_windows, prediction_length, n_quantiles)``
+            for quantiles. For several targets, a list with one tensor per
+            target.
 
         Returns
         -------
         dict
-            One entry per forecast step in each column, with keys
+            Columns with one entry per forecast step, i.e.
+            ``n_windows * prediction_length`` entries.
 
-            * ``"y"`` : tensor of shape ``(n_steps, n_outputs)``, the outputs in
-              the space of the original target.
+            * ``"y"`` : the predictions, a tensor of shape
+              ``(n_steps, n_outputs)``. With several targets or quantiles, all
+              columns of the first target come first.
             * ``"time"`` : name of the time column of the data.
-            * ``"t"`` : time of each step.
-            * ``"groups"`` : dict mapping each group column of the data to its
+            * ``"t"`` : time of each step, with the type of the time column.
+            * ``"groups"`` : dict from each group column of the data to its
               values.
-            * ``"extra"`` : dict with ``<time>_origin``, the last encoder time
-              of the window.
-            * ``"actuals"`` : dict with one ``<target>_actual`` column per
-              target, the raw target.
+            * ``"extra"`` : dict with ``"<time>_origin"``, the last time the
+              model saw before forecasting the step. A step appears once per
+              origin when windows overlap.
+            * ``"actuals"`` : dict with one ``"<target>_actual"`` column per
+              target, the observed target value of the step.
 
         Raises
         ------
         ValueError
             If ``prediction`` does not have one entry per predict window.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> import pandas as pd
+        >>> import torch
+        >>> from pytorch_forecasting.data import TimeSeries
+        >>> from pytorch_forecasting.data.data_module import (
+        ...     EncoderDecoderTimeSeriesDataModule,
+        ... )
+        >>> df = pd.DataFrame(
+        ...     {
+        ...         "store": np.repeat(["A", "B"], 20),
+        ...         "time": np.tile(np.arange(20), 2),
+        ...         "sales": np.arange(40, dtype=float),
+        ...         "price": np.ones(40),
+        ...     }
+        ... )
+        >>> ts = TimeSeries(
+        ...     df, time="time", target="sales", group=["store"], num=["price"]
+        ... )
+        >>> dm = EncoderDecoderTimeSeriesDataModule(
+        ...     time_series=ts, max_encoder_length=5, max_prediction_length=2
+        ... )
+        >>> dm.setup("predict")
+
+        In practice ``prediction`` is the model output. Zeros stand in for it.
+
+        >>> prediction = torch.zeros(len(dm.predict_windows), 2)
+        >>> cols = dm.prediction_columns(prediction)
+        >>> frame = pd.DataFrame(
+        ...     {
+        ...         **cols["groups"],
+        ...         cols["time"]: cols["t"],
+        ...         **cols["extra"],
+        ...         **cols["actuals"],
+        ...     }
+        ... )
+        >>> frame["forecast"] = cols["y"][:, 0].numpy()
         """
         windows = self.predict_windows
         first = prediction[0] if isinstance(prediction, (list, tuple)) else prediction

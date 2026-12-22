@@ -204,22 +204,27 @@ class ScalerAdapter:
         self, data: torch.Tensor, X: pd.DataFrame = None
     ) -> torch.Tensor:
         """
-        Inverse scale.
+        Map scaled values back to the original units.
+
+        Use it on model outputs for a target that this adapter scaled. Values
+        pass through unchanged when there is no scaler, for
+        ``EncoderNormalizer``, which keeps no fitted parameters across windows,
+        and for label encoders. With a ``MultiNormalizer``, column ``i`` of
+        ``data`` is mapped by the normalizer of target ``i``.
 
         Parameters
         ----------
         data : torch.Tensor
-            Scaled data of shape ``(n_samples,)`` for single-target or
-            ``(n_samples, n_targets)`` for multi-target.
+            Scaled values of shape ``(n_samples,)``, or
+            ``(n_samples, n_targets)`` with a ``MultiNormalizer``.
         X : pd.DataFrame, optional
-            Group columns, one row per sample. Required when scaler is
-            GroupNormalizer or when MultiNormalizer contains GroupNormalizer
-            sub-normalizers.
+            Group columns with one row per sample. Needed for a
+            ``GroupNormalizer``, also inside a ``MultiNormalizer``.
 
         Returns
         -------
         torch.Tensor
-            De-scaled data, same shape as input.
+            Values in the original units, with the same shape as ``data``.
         """
         if self._scaler is None or self.fit_per_sequence:
             return data

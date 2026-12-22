@@ -321,10 +321,20 @@ class BaseForecaster(_BasePtObject_v2):
         -------
         TimeSeries or dict of str to torch.Tensor or None
             For ``mode="prediction"`` and ``"quantiles"``, a :class:`TimeSeries`
-            with ``metadata.is_prediction=True``, one row per forecast step and
-            the ``return_info`` outputs in its ``info`` dict, except ``"y"``,
-            which becomes one ``<target>_actual`` column per target in the
-            frame. For ``mode="raw"``, the model's dict.
+            with one row per forecast step and values in the units of the
+            original target. Its columns are
+
+            * the group columns and the time column of ``data``.
+            * the predictions, named after the targets when there is one
+              column per target, else ``y0, y1, ...``.
+            * ``<time>_origin``, the last time the model saw before forecasting
+              the step. A step appears once per origin when windows overlap.
+            * one ``<target>_actual`` column per target with the observed value,
+              if ``return_info`` holds ``"y"``.
+
+            The other ``return_info`` outputs are in its ``info`` dict, in the
+            scaled space the model works in. For ``mode="raw"``, the model's
+            output dict, also not rescaled.
         """
         if self.model is None:
             raise RuntimeError(

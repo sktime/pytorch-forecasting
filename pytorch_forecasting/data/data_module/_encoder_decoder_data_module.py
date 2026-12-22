@@ -497,21 +497,29 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
         y: torch.Tensor | list[torch.Tensor],
         windows: list[tuple[int, int, int, int]],
     ) -> torch.Tensor | list[torch.Tensor]:
-        """Undo the target normalization of per-window outputs.
+        """Undo the fitted target normalizer on model outputs.
+
+        Works for ``TorchNormalizer``, ``GroupNormalizer``, scikit-learn scalers
+        and a ``MultiNormalizer`` of these, with each target mapped by its own
+        normalizer. Outputs stay unchanged for ``EncoderNormalizer``, which is
+        fitted per window, and for label encoded targets. A ``transformation``
+        is reversed the way the normalizer reverses network outputs, e.g. with
+        ``exp`` for ``"log1p"``.
 
         Parameters
         ----------
         y : torch.Tensor or list of torch.Tensor
-            Outputs of shape ``(n_windows, prediction_length, ...)``, one entry
-            per target if there are several targets.
+            Model outputs of shape ``(n_windows, prediction_length)`` or
+            ``(n_windows, prediction_length, n_quantiles)``, or a list with one
+            such tensor per target.
         windows : list of tuple
-            ``(series_idx, start_idx, enc_length, pred_length)`` of each window,
-            aligned with the first axis of ``y``.
+            The windows ``y`` was predicted on, in the same order.
 
         Returns
         -------
         torch.Tensor or list of torch.Tensor
-            ``y`` in the space of the original target, same shape as input.
+            ``y`` in the units of the original target, with the same shape and
+            type as the input.
         """
         if self._target_normalizer is None or not self._target_normalizer_fitted:
             return y

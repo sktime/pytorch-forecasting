@@ -46,7 +46,7 @@ class ScalerStrategy(_BaseObject):
         self, scaler, data: torch.Tensor, X: pd.DataFrame = None
     ) -> torch.Tensor:
         """
-        Inverse scale.
+        Map scaled values back with the scaler's own ``inverse_transform``.
 
         Parameters
         ----------
@@ -55,12 +55,12 @@ class ScalerStrategy(_BaseObject):
         data : torch.Tensor
             scaled data of shape ``(n_samples,)``
         X : pd.DataFrame, optional
-            dataframe with ``groups`` columns, one row per sample
+            not used
 
         Returns
         -------
         torch.Tensor
-            de-scaled data
+            values in the original units, with the same shape as ``data``
         """
         return scaler.inverse_transform(data.reshape(-1, 1)).reshape(data.shape)
 
@@ -101,7 +101,7 @@ class SklearnStrategy(ScalerStrategy):
         self, scaler, data: ArrayLike, X: pd.DataFrame = None
     ) -> torch.Tensor:
         """
-        Inverse scale.
+        Map scaled values back with the scikit-learn scaler's ``inverse_transform``.
         """
         arr = _to_numpy(data)
         result = scaler.inverse_transform(arr.reshape(-1, 1)).reshape(arr.shape)

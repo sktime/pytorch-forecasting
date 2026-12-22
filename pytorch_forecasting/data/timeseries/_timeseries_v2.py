@@ -453,6 +453,11 @@ class TimeSeries(Dataset):
     ) -> "TimeSeries":
         """Construct a ``TimeSeries`` of predictions from model output tensors.
 
+        ``BaseForecaster.predict`` returns its predictions this way. Use it to
+        wrap predictions you computed yourself, so they come back with the
+        group and time columns of your data. The result has
+        ``metadata.is_prediction`` set to ``True``.
+
         Parameters
         ----------
         tensors : dict
@@ -462,9 +467,11 @@ class TimeSeries(Dataset):
         time : str
             name of the time column, which holds ``tensors["t"]``.
         metadata : TimeSeriesMetadata or dict, optional
-            schema the tensors were produced against; only ``cols["y"]`` is used,
-            to name the target columns. Without
-            usable names, targets are called ``y0``, ``y1``, ...
+            schema of the data the predictions belong to. Only ``cols["y"]`` is
+            read, to name the output columns after the targets. If the number of
+            output columns differs from the number of targets, as with quantile
+            output, or without ``metadata``, the columns are called ``y0``,
+            ``y1``, ...
         groups : dict, optional
             maps each group column name to its per-row values, e.g.
             ``{"store": [...], "item": [...]}``. Without it, the result has no
