@@ -335,7 +335,7 @@ class TweedieLoss(MultiHorizonMetric):
             reduction (str, optional): How to reduce the loss. Defaults to "mean".
         """
         super().__init__(reduction=reduction, **kwargs)
-        assert 1 <= p < 2, "p must be in range [1, 2]"
+        assert 1 <= p < 2, "p must be in range [1, 2)"
         self.p = p
 
     def to_prediction(self, out: dict[str, torch.Tensor]):
@@ -346,6 +346,9 @@ class TweedieLoss(MultiHorizonMetric):
         self, y_pred: dict[str, torch.Tensor], y_true: torch.Tensor
     ) -> torch.Tensor:
         y_pred = super().to_prediction(y_pred)
+        if self.p == 1:
+            # Poisson limit, the general formula below divides by zero
+            return torch.exp(y_pred) - y_true * y_pred
         a = y_true * torch.exp(y_pred * (1 - self.p)) / (1 - self.p)
         b = torch.exp(y_pred * (2 - self.p)) / (2 - self.p)
         loss = -a + b
