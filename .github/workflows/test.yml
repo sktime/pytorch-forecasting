@@ -68,7 +68,7 @@ jobs:
         run: pip install ".[dev,github-actions]"
 
       - name: Run smoke tests
-        run: python -m pytest pytorch_forecasting/tests -k "test_pkg_linkage" -x --no-cov
+        run: python -m pytest pytorch_forecasting/tests -k "test_pkg_linkage or test_forecaster_linkage" -x --no-cov
 
   run-notebook-tutorials:
     name: Run notebook tutorials

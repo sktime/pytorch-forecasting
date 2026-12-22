@@ -296,7 +296,7 @@ def test_tft_cross_entropy_on_discrete_target(tmp_path):
         "train_val_test_split": (0.8, 0.2),
         "add_relative_time_idx": True,
     }
-    pkg = TFTForecaster(
+    forecaster = TFTForecaster(
         loss=nn.CrossEntropyLoss(),
         output_size=n_classes,
         hidden_size=16,
@@ -312,8 +312,8 @@ def test_tft_cross_entropy_on_discrete_target(tmp_path):
         ),
         datamodule=EncoderDecoderTimeSeriesDataModule(**dm_cfg),
     )
-    pkg.fit(datasets["training_dataset"], save_ckpt=False)
+    forecaster.fit(datasets["training_dataset"], save_ckpt=False)
 
-    pred = pkg.predict(datasets["validation_dataset"], mode="raw")
+    pred = forecaster.predict(datasets["validation_dataset"], mode="raw")
     assert pred["prediction"].ndim == 3
     assert pred["prediction"].shape[-1] == n_classes
