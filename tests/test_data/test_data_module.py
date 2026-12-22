@@ -804,7 +804,7 @@ def test_inverse_transform_restores_target(normalizer):
     predict_dm.setup("predict")
 
     y = torch.cat([y for _, y in predict_dm.predict_dataloader()])
-    restored = predict_dm.inverse_transform_target(y, predict_dm.predict_windows)
+    restored = predict_dm._inverse_transform_target(y, predict_dm.predict_windows)
 
     expected = _raw_decoder_targets(ts, predict_dm.predict_windows)
     torch.testing.assert_close(restored, expected, rtol=1e-4, atol=1e-2)
@@ -849,7 +849,7 @@ def test_inverse_transform_restores_multi_target(normalizers):
 
     batches = [y for _, y in predict_dm.predict_dataloader()]
     y = [torch.cat([b[i] for b in batches]) for i in range(2)]
-    restored = predict_dm.inverse_transform_target(y, predict_dm.predict_windows)
+    restored = predict_dm._inverse_transform_target(y, predict_dm.predict_windows)
 
     for i in range(2):
         expected = _raw_decoder_targets(ts, predict_dm.predict_windows, i)

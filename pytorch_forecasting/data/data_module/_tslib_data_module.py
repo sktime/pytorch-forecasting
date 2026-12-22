@@ -651,7 +651,6 @@ class TslibDataModule(BaseTimeSeriesDataModule):
         for idx in indices:
             series_idx = idx.item() if isinstance(idx, torch.Tensor) else idx
             sample = self.time_series[series_idx]
-            self.series_times[series_idx] = sample["t"]
             sequence_length = len(sample["t"])
 
             if sequence_length < min_seq_length:
@@ -683,7 +682,7 @@ class TslibDataModule(BaseTimeSeriesDataModule):
 
         return windows
 
-    def inverse_transform_target(
+    def _inverse_transform_target(
         self,
         y: torch.Tensor | list[torch.Tensor],
         windows: list[tuple[int, int, int, int]],

@@ -31,13 +31,6 @@ def _clone_trainer(trainer: Trainer) -> Trainer:
     return Trainer(**kwargs)
 
 
-def _flatten(y: torch.Tensor | list[torch.Tensor]) -> torch.Tensor:
-    """Stack per-target outputs and flatten to one row per forecast step."""
-    if isinstance(y, (list, tuple)):
-        y = torch.stack(list(y), dim=2)
-    return y.reshape(y.shape[0] * y.shape[1], -1)
-
-
 class BaseForecaster(_BasePtObject_v2):
     """
     Base forecaster class acting as a high-level wrapper for the ptf workflow.
@@ -211,78 +204,6 @@ class BaseForecaster(_BasePtObject_v2):
         dm.setup(stage="predict")
         return dm
 
-    @staticmethod
-    def _to_timeseries(
-        y: torch.Tensor | list[torch.Tensor],
-        index: dict,
-        time: str,
-        group: list[str],
-        metadata: Any,
-        info: dict | None = None,
-        label_targets: bool = True,
-    ) -> TimeSeries:
-        """Move the pred tensors to ``TimeSeries``.
-
-        Parameters
-        ----------
-        y : torch.Tensor or list of torch.Tensor
-            Model output tensor.
-        index : dict of str to np.ndarray
-            As returned by the datamodule's ``window_index``, one entry per
-            forecast step. Used as the frame of the result.
-        time : str
-            Name of the time column of the input data.
-        group : list of str
-            Names of the group columns of the input data.
-        metadata : TimeSeriesMetadata or dict
-            Schema of the input data. Only ``metadata["cols"]["y"]`` is read,
-            to name the output columns and the actual-value columns.
-        info : dict, optional
-            Extra per-window outputs. like ``y``, ``x`` etc.
-        label_targets : bool, default=True
-            Whether the last axis of ``y`` holds the targets, so the output
-            columns take their names. Pass ``False`` when it does not, e.g. in
-            quantile mode, so they fall back to ``y0, y1, ...``.
-
-        Returns
-        -------
-        TimeSeries
-            ``n_windows * prediction_length`` rows, one per forecast step, with
-            ``metadata.is_prediction=True`` and columns:
-
-            * the group columns of the input data, also the ``group`` of the
-              ``TimeSeries``.
-            * the time column of the input data, with the time of the step.
-            * one column per output, the targets of the ``TimeSeries``. Named
-              after the targets in point mode, else ``y0, y1, ...``. With
-              several targets and quantile outputs the columns are
-              target-major, i.e. all quantiles of target 0, then all quantiles
-              of target 1.
-            * ``<time>_origin`` : the last encoder time of the window. Windows
-              overlap, so a step can be forecast from several origins.
-            * one ``<target>_actual`` column per target if ``info`` holds
-              ``"y"``.
-
-            The origin and actual columns are not part of the schema, only of
-            the frame.
-        """
-        info = dict(info or {})
-        y_true = info.pop("y", None)
-        extra = {k: v for k, v in index.items() if k != time and k not in group}
-        if y_true is not None:
-            y_true = _flatten(y_true).numpy()
-            names = metadata["cols"]["y"]
-            extra.update({f"{c}_actual": y_true[:, i] for i, c in enumerate(names)})
-
-        return TimeSeries.from_tensors(
-            {"y": _flatten(y), "t": torch.as_tensor(index[time])},
-            time=time,
-            metadata=metadata if label_targets else None,
-            groups={g: index[g] for g in group},
-            info=info,
-            extra=extra,
-        )
-
     def _save_artifact(self, output_dir: Path):
         """Save all configuration artifacts."""
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -400,10 +321,20 @@ class BaseForecaster(_BasePtObject_v2):
         -------
         TimeSeries or dict of str to torch.Tensor or None
             For ``mode="prediction"`` and ``"quantiles"``, a :class:`TimeSeries`
-            with ``metadata.is_prediction=True``, one row per forecast step and
-            the ``return_info`` outputs in its ``info`` dict, except ``"y"``,
-            which becomes one ``<target>_actual`` column per target in the
-            frame. For ``mode="raw"``, the model's dict.
+            with one row per forecast step and values in the units of the
+            original target. Its columns are
+
+            * the group columns and the time column of ``data``.
+            * the predictions, named after the targets when there is one
+              column per target, else ``y0, y1, ...``.
+            * ``<time>_origin``, the last time the model saw before forecasting
+              the step. A step appears once per origin when windows overlap.
+            * one ``<target>_actual`` column per target with the observed value,
+              if ``return_info`` holds ``"y"``.
+
+            The other ``return_info`` outputs are in its ``info`` dict, in the
+            scaled space the model works in. For ``mode="raw"``, the model's
+            output dict, also not rescaled.
         """
         if self.model is None:
             raise RuntimeError(
@@ -419,18 +350,18 @@ class BaseForecaster(_BasePtObject_v2):
             **kwargs,
         )
         if mode != "raw":
-            windows = dm.predict_windows
+            cols = dm.prediction_columns(predictions["prediction"])
             info = {k: v for k, v in predictions.items() if k != "prediction"}
-            if "y" in info:
-                info["y"] = dm.inverse_transform_target(info["y"], windows)
-            predictions = self._to_timeseries(
-                dm.inverse_transform_target(predictions["prediction"], windows),
-                index=dm.window_index(windows),
-                time=data._time,
-                group=data._group,
+            extra = cols["extra"]
+            if info.pop("y", None) is not None:
+                extra.update(cols["actuals"])
+            predictions = TimeSeries.from_tensors(
+                {"y": cols["y"], "t": cols["t"]},
+                time=cols["time"],
                 metadata=data.get_metadata(),
+                groups=cols["groups"],
                 info=info,
-                label_targets=mode == "prediction",
+                extra=extra,
             )
 
         if output_dir:

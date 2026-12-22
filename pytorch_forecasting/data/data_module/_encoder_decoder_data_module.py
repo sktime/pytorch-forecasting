@@ -492,51 +492,54 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
 
         return target, target_original
 
-    def inverse_transform_target(
+    def _inverse_transform_target(
         self,
         y: torch.Tensor | list[torch.Tensor],
         windows: list[tuple[int, int, int, int]],
     ) -> torch.Tensor | list[torch.Tensor]:
-        """Undo the target normalization of per-window outputs.
+        """Undo the fitted target normalizer on model outputs.
+
+        Works for ``TorchNormalizer``, ``GroupNormalizer``, scikit-learn scalers
+        and a ``MultiNormalizer`` of these, with each target mapped by its own
+        normalizer. Outputs stay unchanged for ``EncoderNormalizer``, which is
+        fitted per window, and for label encoded targets. A ``transformation``
+        is reversed the way the normalizer reverses network outputs, e.g. with
+        ``exp`` for ``"log1p"``.
 
         Parameters
         ----------
         y : torch.Tensor or list of torch.Tensor
-            Outputs of shape ``(n_windows, prediction_length, ...)``, one entry
-            per target if there are several targets.
+            Model outputs of shape ``(n_windows, prediction_length)`` or
+            ``(n_windows, prediction_length, n_quantiles)``, or a list with one
+            such tensor per target.
         windows : list of tuple
-            ``(series_idx, start_idx, enc_length, pred_length)`` of each window,
-            aligned with the first axis of ``y``.
+            The windows ``y`` was predicted on, in the same order.
 
         Returns
         -------
         torch.Tensor or list of torch.Tensor
-            ``y`` in the space of the original target, same shape as input.
+            ``y`` in the units of the original target, with the same shape and
+            type as the input.
         """
         if self._target_normalizer is None or not self._target_normalizer_fitted:
             return y
 
-        is_multi = isinstance(y, (list, tuple))
-        targets = list(y) if is_multi else [y]
+        targets = list(y) if isinstance(y, (list, tuple)) else [y]
         n_windows, pred_len = targets[0].shape[:2]
 
         frames = [self._get_group_dataframe(w[0], pred_len) for w in windows]
         X = None if frames[0] is None else pd.concat(frames, ignore_index=True)
-        target_scale = self._target_normalizer.get_parameters(X)
 
         flat = torch.stack([t.reshape(n_windows * pred_len, -1) for t in targets], -1)
-        if not is_multi:
-            flat = flat.squeeze(-1)
         out = torch.stack(
             [
-                self._target_normalizer.inverse_transform(flat[:, k], target_scale)
+                self._target_normalizer.inverse_transform(flat[:, k], X)
                 for k in range(flat.shape[1])
             ],
             dim=1,
         )
-        if is_multi:
-            return [out[..., i].reshape(t.shape) for i, t in enumerate(targets)]
-        return out.reshape(targets[0].shape)
+        restored = [out[..., i].reshape(t.shape) for i, t in enumerate(targets)]
+        return restored if isinstance(y, (list, tuple)) else restored[0]
 
     def _normalize_features(
         self, continuous: torch.Tensor, series_idx: int
@@ -934,7 +937,6 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
         for idx in indices:
             series_idx = idx.item()
             sample = self.time_series[series_idx]
-            self.series_times[series_idx] = sample["t"]
             sequence_length = len(sample["y"])
 
             if sequence_length < self.max_encoder_length + self.max_prediction_length:

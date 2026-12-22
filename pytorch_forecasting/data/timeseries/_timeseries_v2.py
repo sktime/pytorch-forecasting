@@ -444,7 +444,7 @@ class TimeSeries(Dataset):
     @classmethod
     def from_tensors(
         cls,
-        tensors: dict[str, torch.Tensor],
+        tensors: dict,
         time: str,
         metadata: TimeSeriesMetadata | dict | None = None,
         groups: dict | None = None,
@@ -453,17 +453,25 @@ class TimeSeries(Dataset):
     ) -> "TimeSeries":
         """Construct a ``TimeSeries`` of predictions from model output tensors.
 
+        ``BaseForecaster.predict`` returns its predictions this way. Use it to
+        wrap predictions you computed yourself, so they come back with the
+        group and time columns of your data. The result has
+        ``metadata.is_prediction`` set to ``True``.
+
         Parameters
         ----------
-        tensors : dict of str to torch.Tensor
-            must contain ``"y"``, of shape ``(n, n_targets)`` or ``(n,)``.
-            May contain ``"t"``, of shape ``(n,)``; defaults to ``arange(n)``.
+        tensors : dict
+            must contain ``"y"``, a tensor of shape ``(n, n_targets)`` or ``(n,)``.
+            May contain ``"t"``, an array of shape ``(n,)`` with the time of each
+            row; defaults to ``arange(n)``.
         time : str
             name of the time column, which holds ``tensors["t"]``.
         metadata : TimeSeriesMetadata or dict, optional
-            schema the tensors were produced against; only ``cols["y"]`` is used,
-            to name the target columns. Without
-            usable names, targets are called ``y0``, ``y1``, ...
+            schema of the data the predictions belong to. Only ``cols["y"]`` is
+            read, to name the output columns after the targets. If the number of
+            output columns differs from the number of targets, as with quantile
+            output, or without ``metadata``, the columns are called ``y0``,
+            ``y1``, ...
         groups : dict, optional
             maps each group column name to its per-row values, e.g.
             ``{"store": [...], "item": [...]}``. Without it, the result has no
@@ -528,7 +536,7 @@ class TimeSeries(Dataset):
         if t is None:
             t = np.arange(n_rows)
         else:
-            t = t.detach().cpu().numpy().reshape(-1)
+            t = np.asarray(t).reshape(-1)
 
         df = pd.DataFrame({**groups, time: t})
         for i, col in enumerate(target):
