@@ -28,7 +28,7 @@ class SCINet_v2(BaseModel):
     ----------
     num_stacks : int, default=1
         Number of stacked SCITree modules.
-    num_levels : int, default=3
+    num_levels : int, default=1
         Depth of the binary decomposition tree.
         Input sequence length must satisfy
         ``context_length % (2 ** num_levels) == 0``.
@@ -64,22 +64,24 @@ class SCINet_v2(BaseModel):
     """
 
     @classmethod
-    def _pkg(cls):
-        """Return the package class for this model.
+    def _forecaster(cls):
+        """Return the forecaster class for this model.
 
         Returns
         -------
-        SCINet_pkg_v2 : type
-            Package class associated with this model.
+        SCINetForecaster : type
+            Forecaster class associated with this model.
         """
-        from pytorch_forecasting.models.scinet._scinet_pkg_v2 import SCINet_pkg_v2
+        from pytorch_forecasting.models.scinet._scinet_forecaster_v2 import (
+            SCINetForecaster,
+        )
 
-        return SCINet_pkg_v2
+        return SCINetForecaster
 
     def __init__(
         self,
         num_stacks: int = 1,
-        num_levels: int = 3,
+        num_levels: int = 1,
         hid_size: int = 1,
         kernel_size: int = 5,
         dropout: float = 0.5,

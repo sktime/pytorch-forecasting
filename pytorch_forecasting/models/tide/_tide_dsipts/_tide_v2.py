@@ -17,11 +17,11 @@ class TIDE(BaseModel):
     """  # noqa: E501
 
     @classmethod
-    def _pkg(cls):
-        """Package containing the model."""
-        from pytorch_forecasting.models.tide._tide_dsipts import TIDE_pkg_v2
+    def _forecaster(cls):
+        """Forecaster containing the model."""
+        from pytorch_forecasting.models.tide._tide_dsipts import TIDEForecaster
 
-        return TIDE_pkg_v2
+        return TIDEForecaster
 
     def __init__(
         self,

@@ -66,11 +66,13 @@ class UniTS(BaseModel):
     """
 
     @classmethod
-    def _pkg(cls):
-        """Package containing the model."""
-        from pytorch_forecasting.models.units._units_pkg_v2 import UniTS_pkg_v2
+    def _forecaster(cls):
+        """Forecaster containing the model."""
+        from pytorch_forecasting.models.units._units_forecaster_v2 import (
+            UniTSForecaster,
+        )
 
-        return UniTS_pkg_v2
+        return UniTSForecaster
 
     def __init__(
         self,
