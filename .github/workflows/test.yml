@@ -52,9 +52,27 @@ jobs:
             echo "No changed files to check."
           fi
 
+  smoke-test:
+    name: smoke-test
+    needs: code-quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install ".[dev,github-actions]"
+
+      - name: Run smoke tests
+        run: python -m pytest pytorch_forecasting/tests -k "test_pkg_linkage" -x --no-cov
+
   run-notebook-tutorials:
     name: Run notebook tutorials
-    needs: code-quality
+    needs: smoke-test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -76,7 +94,7 @@ jobs:
 
   pytest-nosoftdeps:
     name: no-softdeps
-    needs: code-quality
+    needs: smoke-test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -115,7 +133,7 @@ jobs:
         run: python -m pytest
 
   test-deps-2025:
-    needs: pytest-nosoftdeps
+    needs: smoke-test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -160,7 +178,7 @@ jobs:
 
   pytest:
     name: Run pytest
-    needs: pytest-nosoftdeps
+    needs: smoke-test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
