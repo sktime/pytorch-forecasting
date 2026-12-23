@@ -457,6 +457,28 @@ def test_check_nas(test_data):
 
 
 @pytest.mark.parametrize(
+    "time_idx,match",
+    [
+        ([0, 1, 1, 2, 3], "Duplicate time steps"),
+        ([0, 1, 3, 4, 5], "larger than 1 - set allow_missing_timesteps=True"),
+        ([0, 1, 1, 3, 4], "Duplicate time steps"),
+    ],
+)
+def test_irregular_time_idx_message(time_idx, match):
+    data = pd.DataFrame({"time_idx": time_idx, "value": np.arange(5.0), "group": "A"})
+    with pytest.raises(AssertionError, match=match):
+        TimeSeriesDataSet(
+            data,
+            time_idx="time_idx",
+            target="value",
+            group_ids=["group"],
+            max_encoder_length=2,
+            max_prediction_length=1,
+            time_varying_unknown_reals=["value"],
+        )
+
+
+@pytest.mark.parametrize(
     "kwargs",
     [
         dict(target="volume"),
