@@ -50,6 +50,7 @@ Join the discussion and track our progress on GitHub:
     Models <models_v2>
     Forecaster <pkg_v2>
     Metrics <metrics>
+    Registry <registry>
     Utils <utils>
     Tutorials <tutorials_v2>
     Migration guide <migration-v1-v2>
