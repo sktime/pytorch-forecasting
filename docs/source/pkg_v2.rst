@@ -45,8 +45,11 @@ step. The frame holds ``_series``, ``_time_idx``, and one column per output:
 names them ``y0``, ``y1``, and so on, whatever the target is called. Extra
 outputs requested through ``return_info`` go to the ``info`` dict, except
 ``"y"``, which adds one ``<target>_actual`` column per target. For
-``mode="raw"`` it returns the model's dictionary. Values are in the space of
-the fitted target normalizer.
+``mode="raw"`` it returns the model's dictionary. With a fitted global target
+normalizer, values are in normalizer space. With ``EncoderNormalizer``, encoder
+history is normalized but decoder targets remain in original units, so
+``return_info=["y"]`` may return original-unit values rather than
+normalizer-space values; do not inverse-transform those values.
 
 The returned ``TimeSeries`` can be converted with ``to_pandas()`` for
 downstream work. It cannot be passed straight back to ``predict()``: its
@@ -81,7 +84,7 @@ Code example
         dropout=0.1,
     )
 
-    forecaster.fit(train_series)
+    ckpt_path = forecaster.fit(train_series)
 
     predictions = forecaster.predict(
         validation_series,
@@ -105,7 +108,7 @@ again:
 
     fitted = forecaster.datamodule_  # kept from the training run
     loaded = TFTForecaster(
-        ckpt_path="checkpoints/best-epoch=9-step=20.ckpt",
+        ckpt_path=ckpt_path,
         datamodule=fitted,
     )
     predictions = loaded.predict(test_series)

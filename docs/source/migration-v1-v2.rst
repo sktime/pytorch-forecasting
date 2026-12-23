@@ -141,7 +141,9 @@ prediction. ``predict()`` reuses those transforms, runs inference, and returns a
 ``TimeSeries`` with one row per forecast step. Its frame holds ``_series``,
 ``_time_idx``, and the target columns. Extra outputs requested through
 ``return_info`` are stored in the ``info`` dict, not in the frame, except
-``"y"``, which adds one ``<target>_actual`` column per target.
+``"y"``, which adds one ``<target>_actual`` column per target. If a fitted
+global target normalizer is used, these columns contain normalized targets;
+inverse-transform them before comparing them with original-scale values.
 
 The Forecaster also accepts ``ckpt_path``. A Forecaster loaded that way can call
 ``predict()`` without fitting again.
@@ -200,6 +202,7 @@ categories seen in training.
            frame[columns]
            .assign(series_type=series_type_encoder.transform(frame["series_type"]))
            .sort_values(["series_id", "time_idx"])
+           .reset_index(drop=True)
        )
        return TimeSeries(
            data=encoded,
@@ -362,14 +365,17 @@ row is one forecast step, but the labels are positional, not the source values:
 ``_series`` is the index of the series in the input ``TimeSeries`` and
 ``_time_idx`` is the row position within that series. A series with a 30-step
 encoder and a 6-step horizon therefore has forecast rows at ``_time_idx`` 30 to
-35. To join forecasts to the source data, map ``_series`` through the group
-order of the input data and take the row at ``_time_idx``. For
-``validation_predictions`` and ``v2_validation``:
+35. Overlapping windows can produce duplicate positions: for example, a
+37-observation series yields windows at positions 30–35 and 31–36, so positions
+31–35 appear twice. Metrics over joined rows will weight those duplicate
+positions more heavily. To join forecasts to the source data, map ``_series``
+through the group order of the input data and take the row at ``_time_idx``.
+For ``validation_predictions`` and ``v2_validation``:
 
 .. code-block:: python
 
    forecast = validation_predictions.to_pandas()
-   groups = v2_validation.data.groupby(v2_validation.group)
+   groups = v2_validation.data.groupby(v2_validation.group[0])
    group_ids = list(groups.groups)
    forecast["series_id"] = forecast["_series"].map(dict(enumerate(group_ids)))
    forecast["time_idx"] = [
