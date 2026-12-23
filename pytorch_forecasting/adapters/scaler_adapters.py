@@ -1,3 +1,5 @@
+from copy import copy
+
 import pandas as pd
 import torch
 
@@ -238,3 +240,59 @@ class ScalerAdapter:
         if _to_tensor(data).ndim == 1 and res.ndim == 2 and res.shape[-1] == 1:
             res = res.squeeze(-1)
         return res
+
+    def inverse_transform_sequence(
+        self, targets: list[torch.Tensor], encoder_target: torch.Tensor
+    ) -> list[torch.Tensor]:
+        """Restore a window using the normalization fitted on its encoder."""
+        adapters = self._sub_adapters if self.is_multi else [self]
+        restored = []
+        for idx, (adapter, target) in enumerate(zip(adapters, targets)):
+            if adapter.fit_per_sequence:
+                scaler = copy(adapter._scaler)
+                history = encoder_target[:, idx]
+                scaler.fit(history)
+                params = scaler.get_parameters().unsqueeze(0).to(target.device)
+                target = scaler(
+                    {"prediction": target.reshape(-1), "target_scale": params}
+                ).reshape(target.shape)
+            restored.append(target)
+        return restored
+
+    def inverse_transform(
+        self, data: torch.Tensor, X: pd.DataFrame = None
+    ) -> torch.Tensor:
+        """
+        Map scaled values back to the original units.
+
+        Use it on model outputs for a target that this adapter scaled. Values
+        pass through unchanged when there is no scaler, for
+        ``EncoderNormalizer``, which keeps no fitted parameters across windows,
+        and for label encoders. With a ``MultiNormalizer``, column ``i`` of
+        ``data`` is mapped by the normalizer of target ``i``.
+
+        Parameters
+        ----------
+        data : torch.Tensor
+            Scaled values of shape ``(n_samples,)``, or
+            ``(n_samples, n_targets)`` with a ``MultiNormalizer``.
+        X : pd.DataFrame, optional
+            Group columns with one row per sample. Needed for a
+            ``GroupNormalizer``, also inside a ``MultiNormalizer``.
+
+        Returns
+        -------
+        torch.Tensor
+            Values in the original units, with the same shape as ``data``.
+        """
+        if self._scaler is None or self.fit_per_sequence:
+            return data
+        if self.is_multi:
+            columns = [
+                sub.inverse_transform(data[:, idx], X)
+                for idx, sub in enumerate(self._sub_adapters)
+            ]
+            return torch.stack(columns, dim=-1)
+        if self.is_label_encoder:
+            return data
+        return self._strategy.inverse_transform(self._scaler, data, X)

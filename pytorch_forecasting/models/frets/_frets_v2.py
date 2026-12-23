@@ -60,17 +60,19 @@ class FreTS(BaseModel):
     """
 
     @classmethod
-    def _pkg(cls):
-        """Return the package class for this model.
+    def _forecaster(cls):
+        """Return the forecaster class for this model.
 
         Returns
         -------
-        FreTS_pkg_v2 : type
-            Package class associated with this model.
+        FreTSForecaster : type
+            Forecaster class associated with this model.
         """
-        from pytorch_forecasting.models.frets._frets_pkg_v2 import FreTS_pkg_v2
+        from pytorch_forecasting.models.frets._frets_forecaster_v2 import (
+            FreTSForecaster,
+        )
 
-        return FreTS_pkg_v2
+        return FreTSForecaster
 
     def __init__(
         self,
