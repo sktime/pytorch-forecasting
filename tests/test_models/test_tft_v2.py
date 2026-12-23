@@ -736,3 +736,109 @@ def test_refit_artifacts_describe_new_datamodule(forecaster_for_test, tmp_path):
     assert second_datamodule_cfg is not None
     assert second_metadata == forecaster_for_test.datamodule_.metadata
     assert second_metadata != first_metadata
+
+
+def test_checkpoint_predict_restores_fitted_transforms(
+    sample_pandas_data_for_test, tmp_path
+):
+    """Checkpoint-only predict must restore fitted normalizer and feature scalers."""
+    from sklearn.preprocessing import StandardScaler
+
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    dm = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+        max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+        batch_size=BATCH_SIZE_TEST,
+        target_normalizer="auto",
+        scalers={"enc_cont1": StandardScaler()},
+        train_val_test_split=(0.7, 0.3),
+    )
+    forecaster = TFTForecaster(
+        hidden_size=HIDDEN_SIZE_TEST,
+        attention_head_size=ATTENTION_HEAD_SIZE_TEST,
+        dropout=DROPOUT_TEST,
+        datamodule=dm,
+    )
+    trainer = Trainer(
+        max_epochs=1,
+        limit_train_batches=1,
+        limit_val_batches=1,
+        enable_checkpointing=True,
+        **TRAINER_KWARGS_TEST,
+    )
+    ckpt_path = forecaster.fit(
+        data,
+        trainer=trainer,
+        save_ckpt=True,
+        ckpt_dir=tmp_path / "ckpt",
+        ckpt_kwargs={"monitor": "train_loss_epoch"},
+    )
+    assert ckpt_path is not None
+    assert (ckpt_path.parent / "transforms.pkl").exists()
+
+    loaded = TFTForecaster(ckpt_path=ckpt_path)
+    restored_dm = loaded._restore_checkpoint_datamodule(data)
+    assert restored_dm._target_normalizer_fitted is True
+    assert restored_dm._feature_scalers_fitted is True
+
+    preds_fitted = forecaster.predict(
+        data, mode="raw", trainer=Trainer(**TRAINER_KWARGS_TEST)
+    )
+    preds_loaded = loaded.predict(
+        data, mode="raw", trainer=Trainer(**TRAINER_KWARGS_TEST)
+    )
+    assert torch.allclose(preds_loaded["prediction"], preds_fitted["prediction"])
+
+
+def test_checkpoint_predict_missing_or_incomplete_transforms_raises(
+    sample_pandas_data_for_test, tmp_path
+):
+    """Checkpoint-only predict must fail if fitted transform state is missing."""
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    dm = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+        max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+        batch_size=BATCH_SIZE_TEST,
+        train_val_test_split=(0.7, 0.3),
+    )
+    forecaster = TFTForecaster(
+        hidden_size=HIDDEN_SIZE_TEST,
+        attention_head_size=ATTENTION_HEAD_SIZE_TEST,
+        dropout=DROPOUT_TEST,
+        datamodule=dm,
+    )
+    trainer = Trainer(
+        max_epochs=1,
+        limit_train_batches=1,
+        limit_val_batches=1,
+        enable_checkpointing=True,
+        **TRAINER_KWARGS_TEST,
+    )
+    ckpt_path = forecaster.fit(
+        data,
+        trainer=trainer,
+        save_ckpt=True,
+        ckpt_dir=tmp_path / "ckpt",
+        ckpt_kwargs={"monitor": "train_loss_epoch"},
+    )
+    transforms_path = ckpt_path.parent / "transforms.pkl"
+    transforms_path.unlink()
+
+    loaded_missing = TFTForecaster(ckpt_path=ckpt_path)
+    with pytest.raises(RuntimeError, match="transforms.pkl"):
+        loaded_missing.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+
+    with open(transforms_path, "wb") as f:
+        pickle.dump({"_target_normalizer_fitted": False}, f)
+
+    loaded_incomplete = TFTForecaster(ckpt_path=ckpt_path)
+    with pytest.raises(RuntimeError, match="missing fitted transform state"):
+        loaded_incomplete.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+
+    # Passing an already-fitted datamodule still works without transforms.pkl.
+    transforms_path.unlink()
+    loaded_with_dm = TFTForecaster(
+        ckpt_path=ckpt_path, datamodule=forecaster.datamodule_
+    )
+    preds = loaded_with_dm.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+    assert preds.metadata.is_prediction

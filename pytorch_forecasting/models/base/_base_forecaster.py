@@ -71,6 +71,9 @@ class BaseForecaster(_BasePtObject_v2):
         self._loaded_model_cfg = self._load_config(
             None, ckpt_path=self.ckpt_path, auto_file_name="model_cfg.pkl"
         )
+        self._loaded_transforms = self._load_config(
+            None, ckpt_path=self.ckpt_path, auto_file_name="transforms.pkl"
+        )
 
         self.model = None
         self.trainer_ = None
@@ -199,10 +202,61 @@ class BaseForecaster(_BasePtObject_v2):
             return Trainer()
         return _clone_trainer(self.trainer)
 
+    def _restore_checkpoint_datamodule(self, data: TimeSeries) -> LightningDataModule:
+        """Build a datamodule from checkpoint config and restore fitted transforms."""
+        if not self._loaded_transforms:
+            raise RuntimeError(
+                "Cannot predict from checkpoint without fitted transforms: "
+                "'transforms.pkl' was not found next to the checkpoint. Pass a "
+                "fitted `datamodule` or re-save the checkpoint with "
+                "`fit(..., save_ckpt=True)`."
+            )
+
+        dm = self.get_datamodule_cls()(**self._loaded_datamodule_cfg)
+        if hasattr(dm, "_target_normalizer_fitted"):
+            required = (
+                "_target_normalizer",
+                "_target_normalizer_fitted",
+                "_scalers",
+                "_feature_scalers_fitted",
+            )
+            missing = [k for k in required if k not in self._loaded_transforms]
+            if missing:
+                raise RuntimeError(
+                    "Cannot predict from checkpoint: missing fitted transform "
+                    f"state {missing} in 'transforms.pkl'."
+                )
+
+        for attr, value in self._loaded_transforms.items():
+            if hasattr(dm, attr):
+                setattr(dm, attr, value)
+
+        if (
+            hasattr(dm, "_target_normalizer_fitted")
+            and not dm._target_normalizer_fitted
+        ):
+            raise RuntimeError(
+                "Cannot predict from checkpoint: loaded target normalizer is not "
+                "fitted."
+            )
+        if (
+            hasattr(dm, "_feature_scalers_fitted")
+            and getattr(dm, "_scalers", None)
+            and not dm._feature_scalers_fitted
+        ):
+            raise RuntimeError(
+                "Cannot predict from checkpoint: loaded feature scalers are not "
+                "fitted."
+            )
+
+        return dm.with_data(data)
+
     def _load_dataloader(self, data: TimeSeries) -> DataLoader:
         """Build the prediction dataloader, with the transforms fitted in ``fit``."""
         if self._is_fitted:
             dm = self.datamodule_.with_data(data)
+        elif self.ckpt_path and self.datamodule is None:
+            dm = self._restore_checkpoint_datamodule(data)
         else:
             dm = self._build_datamodule(data)
         dm.setup(stage="predict")
@@ -299,6 +353,21 @@ class BaseForecaster(_BasePtObject_v2):
         if self.datamodule_ is not None and hasattr(self.datamodule_, "metadata"):
             with open(output_dir / "metadata.pkl", "wb") as f:
                 pickle.dump(self.datamodule_.metadata, f)
+
+        if self.datamodule_ is not None:
+            transforms = {}
+            for attr in (
+                "_target_normalizer",
+                "_target_normalizer_fitted",
+                "_scalers",
+                "_feature_scalers_fitted",
+                "time_series_metadata",
+            ):
+                if hasattr(self.datamodule_, attr):
+                    transforms[attr] = getattr(self.datamodule_, attr)
+            if transforms:
+                with open(output_dir / "transforms.pkl", "wb") as f:
+                    pickle.dump(transforms, f)
 
     def fit(
         self,
