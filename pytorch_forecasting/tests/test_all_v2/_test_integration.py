@@ -2,20 +2,20 @@ from typing import Any
 
 import torch
 
-from pytorch_forecasting.base._base_pkg import Base_pkg
 from pytorch_forecasting.data import TimeSeries
+from pytorch_forecasting.models.base._base_forecaster import BaseForecaster
 
 
 def _integration(
-    pkg: Base_pkg,
+    forecaster: BaseForecaster,
     test_data: dict[str, TimeSeries],
     datamodule_cfg: dict[str, Any],
     **kwargs,
 ):
     """Test integration of models with the `TimeSeries` and datamodules"""
-    pkg.fit(test_data["train"])
+    forecaster.fit(test_data["train"])
 
-    predictions = pkg.predict(
+    predictions = forecaster.predict(
         test_data["predict"],
         mode="raw",
     )
