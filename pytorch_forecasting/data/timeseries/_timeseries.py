@@ -1807,7 +1807,7 @@ class TimeSeriesDataSet(Dataset):
                 "Time difference between steps has been identified as larger than 1 - "
                 "set allow_missing_timesteps=True"
             )
-            if (df_index["time_diff_to_next"] == 0).any():
+            if data.duplicated(subset=self._group_ids + ["__time_idx__"]).any():
                 msg = (
                     f"Duplicate time steps have been identified - {self.time_idx} "
                     f"must be unique for each combination of {self.group_ids}"

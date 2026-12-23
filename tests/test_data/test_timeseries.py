@@ -462,6 +462,8 @@ def test_check_nas(test_data):
         ([0, 1, 1, 2, 3], "Duplicate time steps"),
         ([0, 1, 3, 4, 5], "larger than 1 - set allow_missing_timesteps=True"),
         ([0, 1, 1, 3, 4], "Duplicate time steps"),
+        # unique, but time differences lose precision above 2**53
+        ([2**53 + i for i in (0, 2, 3, 4, 5)], "larger than 1"),
     ],
 )
 def test_irregular_time_idx_message(time_idx, match):
