@@ -1,4 +1,7 @@
+import pickle
+
 from lightning.pytorch import Trainer
+from lightning.pytorch.callbacks import Callback
 import numpy as np
 import pandas as pd
 import pytest
@@ -18,6 +21,14 @@ OUTPUT_SIZE_TEST = 1
 ATTENTION_HEAD_SIZE_TEST = 2
 NUM_LAYERS_TEST = 1
 DROPOUT_TEST = 0.1
+
+
+class _RaiseOnTrainStart(Callback):
+    def __init__(self, exception=RuntimeError):
+        self.exception = exception
+
+    def on_train_start(self, trainer, pl_module):
+        raise self.exception("intentional failure from on_train_start")
 
 
 def get_default_test_metadata(
@@ -403,6 +414,7 @@ TRAINER_KWARGS_TEST = {
     "accelerator": "cpu",
     "logger": False,
     "enable_progress_bar": False,
+    "enable_model_summary": False,
 }
 
 
@@ -429,6 +441,44 @@ def _fit_forecaster(forecaster, data):
         **TRAINER_KWARGS_TEST,
     )
     forecaster.fit(data, trainer=trainer, save_ckpt=False)
+
+
+def _fit_checkpoint_forecaster(forecaster, data, ckpt_dir, filename="best"):
+    trainer = Trainer(
+        max_epochs=1,
+        limit_train_batches=1,
+        limit_val_batches=1,
+        enable_checkpointing=True,
+        **TRAINER_KWARGS_TEST,
+    )
+    return forecaster.fit(
+        data,
+        trainer=trainer,
+        save_ckpt=True,
+        ckpt_dir=ckpt_dir,
+        ckpt_kwargs={"filename": filename, "monitor": "train_loss_epoch"},
+    )
+
+
+def _remove_checkpoint_transforms(ckpt_path):
+    paths = (
+        ckpt_path.with_name(f"{ckpt_path.stem}_transforms.pkl"),
+        ckpt_path.parent / "transforms.pkl",
+    )
+    for path in paths:
+        if path.exists():
+            path.unlink()
+
+
+def _failing_trainer(exception=RuntimeError):
+    return Trainer(
+        max_epochs=1,
+        limit_train_batches=1,
+        limit_val_batches=1,
+        enable_checkpointing=False,
+        callbacks=[_RaiseOnTrainStart(exception)],
+        **TRAINER_KWARGS_TEST,
+    )
 
 
 @pytest.fixture
@@ -474,3 +524,638 @@ def test_refit_new_schema(forecaster_for_test, sample_pandas_data_for_test):
 
     assert out.metadata.is_prediction
     assert len(out.to_pandas()) % MAX_PREDICTION_LENGTH_TEST == 0
+
+
+def test_failed_refit_preserves_previous_fitted_state(
+    forecaster_for_test, sample_pandas_data_for_test
+):
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    _fit_forecaster(forecaster_for_test, data)
+    fitted_model = forecaster_for_test.model
+    fitted_state = {
+        key: value.clone() for key, value in fitted_model.state_dict().items()
+    }
+    fitted_datamodule = forecaster_for_test.datamodule_
+    fitted_trainer = forecaster_for_test.trainer_
+
+    with pytest.raises(RuntimeError, match="intentional failure from on_train_start"):
+        forecaster_for_test.fit(data, trainer=_failing_trainer(), save_ckpt=False)
+
+    assert forecaster_for_test._is_fitted
+    assert forecaster_for_test.model is fitted_model
+    assert forecaster_for_test.datamodule_ is fitted_datamodule
+    assert forecaster_for_test.trainer_ is fitted_trainer
+    assert all(
+        torch.equal(value, fitted_state[key])
+        for key, value in forecaster_for_test.model.state_dict().items()
+    )
+
+    predictions = forecaster_for_test.predict(data)
+    assert predictions.metadata.is_prediction
+
+
+def test_failed_checkpoint_refit_does_not_mutate_previous_loss(
+    forecaster_for_test, sample_pandas_data_for_test, monkeypatch
+):
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    _fit_forecaster(forecaster_for_test, data)
+    fitted_model = forecaster_for_test.model
+    fitted_loss = nn.Linear(1, 1)
+    fitted_model.loss = fitted_loss
+    fitted_state = fitted_loss.weight.detach().clone()
+    forecaster_for_test.ckpt_path = "checkpoint.ckpt"
+    forecaster_for_test._loaded_model_cfg = {
+        **forecaster_for_test.model_cfg,
+        "loss": fitted_loss,
+    }
+
+    model_cls = forecaster_for_test.get_cls()
+    monkeypatch.setattr(
+        model_cls,
+        "load_from_checkpoint",
+        classmethod(lambda cls, checkpoint_path, **kwargs: cls(**kwargs)),
+    )
+
+    class _MutatingTrainer(Trainer):
+        def fit(self, model, *args, **kwargs):
+            with torch.no_grad():
+                model.loss.weight.add_(1)
+            raise RuntimeError("intentional failure from trainer.fit")
+
+    with pytest.raises(RuntimeError, match="intentional failure from trainer.fit"):
+        forecaster_for_test.fit(
+            data,
+            trainer=_MutatingTrainer(**TRAINER_KWARGS_TEST),
+            save_ckpt=False,
+        )
+
+    assert forecaster_for_test.model is fitted_model
+    assert torch.equal(fitted_loss.weight, fitted_state)
+
+
+def test_predict_after_failed_initial_fit_raises(
+    forecaster_for_test, sample_pandas_data_for_test
+):
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+
+    with pytest.raises(RuntimeError, match="intentional failure from on_train_start"):
+        forecaster_for_test.fit(data, trainer=_failing_trainer(), save_ckpt=False)
+
+    with pytest.raises(RuntimeError, match="not fitted yet"):
+        forecaster_for_test.predict(data)
+
+
+def test_failed_refit_early_with_data_failure_preserves_state(
+    forecaster_for_test, sample_pandas_data_for_test
+):
+    """Keep the fitted state when attaching incompatible data fails."""
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    forecaster_for_test.datamodule = forecaster_for_test.datamodule.with_data(data)
+    _fit_forecaster(forecaster_for_test, data)
+    fitted_model = forecaster_for_test.model
+    fitted_datamodule = forecaster_for_test.datamodule_
+    fitted_trainer = forecaster_for_test.trainer_
+    different_schema = _make_forecaster_data(
+        sample_pandas_data_for_test, num=("dec_known_cont",)
+    )
+
+    with pytest.raises(ValueError, match="same schema"):
+        forecaster_for_test.fit(different_schema, save_ckpt=False)
+
+    assert forecaster_for_test._is_fitted
+    assert forecaster_for_test.model is fitted_model
+    assert forecaster_for_test.datamodule_ is fitted_datamodule
+    assert forecaster_for_test.trainer_ is fitted_trainer
+    assert forecaster_for_test.predict(data).metadata.is_prediction
+
+
+def test_interrupted_refit_preserves_state(
+    forecaster_for_test, sample_pandas_data_for_test
+):
+    """Keep the fitted state when a refit is interrupted."""
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    _fit_forecaster(forecaster_for_test, data)
+    fitted_model = forecaster_for_test.model
+    fitted_state = {
+        key: value.clone() for key, value in fitted_model.state_dict().items()
+    }
+    fitted_datamodule = forecaster_for_test.datamodule_
+    fitted_trainer = forecaster_for_test.trainer_
+
+    with pytest.raises((KeyboardInterrupt, SystemExit, RuntimeError)) as exc_info:
+        forecaster_for_test.fit(
+            data,
+            trainer=_failing_trainer(KeyboardInterrupt),
+            save_ckpt=False,
+        )
+    if isinstance(exc_info.value, RuntimeError):
+        assert "interrupted" in str(exc_info.value)
+
+    assert forecaster_for_test._is_fitted
+    assert forecaster_for_test.model is fitted_model
+    assert forecaster_for_test.datamodule_ is fitted_datamodule
+    assert forecaster_for_test.trainer_ is fitted_trainer
+    assert all(
+        torch.equal(value, fitted_state[key])
+        for key, value in forecaster_for_test.model.state_dict().items()
+    )
+    assert forecaster_for_test.predict(data).metadata.is_prediction
+
+
+def test_refit_builds_independent_loss_instance(
+    forecaster_for_test, sample_pandas_data_for_test
+):
+    from pytorch_forecasting.metrics import MAE
+
+    loss = MAE()
+    forecaster = TFTForecaster(loss=loss, datamodule=forecaster_for_test.datamodule)
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+
+    _fit_forecaster(forecaster, data)
+    first_model = forecaster.model
+    _fit_forecaster(forecaster, data)
+
+    assert first_model.loss is not loss
+    assert forecaster.model.loss is not first_model.loss
+
+
+def test_interrupt_swallowed_by_lightning_keeps_previous_state(
+    forecaster_for_test, sample_pandas_data_for_test
+):
+    from lightning.pytorch.trainer.states import TrainerStatus
+
+    class _SwallowingTrainer(Trainer):
+        def fit(self, *args, **kwargs):
+            self.state.status = TrainerStatus.INTERRUPTED
+
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    _fit_forecaster(forecaster_for_test, data)
+    previous_state = (
+        forecaster_for_test.model,
+        forecaster_for_test.datamodule_,
+        forecaster_for_test.trainer_,
+    )
+    trainer = _SwallowingTrainer(
+        max_epochs=1,
+        limit_train_batches=1,
+        limit_val_batches=1,
+        enable_checkpointing=False,
+        **TRAINER_KWARGS_TEST,
+    )
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        forecaster_for_test.fit(data, trainer=trainer, save_ckpt=False)
+
+    assert forecaster_for_test._is_fitted
+    assert forecaster_for_test.model is previous_state[0]
+    assert forecaster_for_test.datamodule_ is previous_state[1]
+    assert forecaster_for_test.trainer_ is previous_state[2]
+
+
+def test_refit_artifacts_describe_new_datamodule(forecaster_for_test, tmp_path):
+    """Save metadata for the datamodule used by the latest fit."""
+
+    def make_data(n_series, num=("enc_cont1", "dec_known_cont")):
+        rows = []
+        for series_id in range(n_series):
+            for time_idx in range(40):
+                rows.append(
+                    {
+                        "time_idx": time_idx,
+                        "group_id": f"group_{series_id}",
+                        "enc_cont1": float(series_id + time_idx / 10),
+                        "dec_known_cont": float(time_idx),
+                        "target": float(10 + series_id + time_idx / 5),
+                    }
+                )
+        return _make_forecaster_data(pd.DataFrame(rows), num=num)
+
+    data_a = make_data(n_series=2)
+    data_b = make_data(n_series=3, num=("dec_known_cont",))
+
+    def fit_with_artifacts(data, ckpt_dir):
+        trainer = Trainer(
+            max_epochs=1,
+            limit_train_batches=1,
+            limit_val_batches=1,
+            enable_checkpointing=True,
+            **TRAINER_KWARGS_TEST,
+        )
+        return forecaster_for_test.fit(
+            data,
+            trainer=trainer,
+            save_ckpt=True,
+            ckpt_dir=ckpt_dir,
+            ckpt_kwargs={"monitor": "train_loss_epoch"},
+        )
+
+    first_checkpoint = fit_with_artifacts(data_a, tmp_path / "first")
+    assert first_checkpoint is not None
+    second_checkpoint = fit_with_artifacts(data_b, tmp_path / "second")
+    assert second_checkpoint is not None
+
+    # These pickle files were created by the forecaster in this test.
+    with open(tmp_path / "first" / "metadata.pkl", "rb") as file:
+        first_metadata = pickle.load(file)  # noqa: S301
+    with open(tmp_path / "second" / "metadata.pkl", "rb") as file:
+        second_metadata = pickle.load(file)  # noqa: S301
+    with open(tmp_path / "second" / "datamodule_cfg.pkl", "rb") as file:
+        second_datamodule_cfg = pickle.load(file)  # noqa: S301
+
+    assert second_datamodule_cfg is not None
+    assert second_metadata == forecaster_for_test.datamodule_.metadata
+    assert second_metadata != first_metadata
+
+
+def test_checkpoint_transforms_are_saved_per_checkpoint(
+    forecaster_for_test, sample_pandas_data_for_test, tmp_path
+):
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    first_checkpoint = _fit_checkpoint_forecaster(
+        forecaster_for_test, data, tmp_path / "shared", filename="first"
+    )
+    first_predictions = forecaster_for_test.predict(
+        data, mode="raw", trainer=Trainer(**TRAINER_KWARGS_TEST)
+    )
+    shifted_data = _make_forecaster_data(sample_pandas_data_for_test, offset=1000.0)
+    _fit_checkpoint_forecaster(
+        forecaster_for_test, shifted_data, tmp_path / "shared", filename="second"
+    )
+
+    first_transforms = first_checkpoint.with_name(
+        f"{first_checkpoint.stem}_transforms.pkl"
+    )
+    assert first_transforms.exists()
+
+    loaded_first = TFTForecaster(ckpt_path=first_checkpoint)
+    loaded_predictions = loaded_first.predict(
+        data, mode="raw", trainer=Trainer(**TRAINER_KWARGS_TEST)
+    )
+    assert torch.allclose(
+        loaded_predictions["prediction"], first_predictions["prediction"]
+    )
+
+
+def test_checkpoint_transforms_fall_back_to_legacy_file(
+    forecaster_for_test, sample_pandas_data_for_test, tmp_path
+):
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    ckpt_path = _fit_checkpoint_forecaster(forecaster_for_test, data, tmp_path / "ckpt")
+    transforms_path = ckpt_path.with_name(f"{ckpt_path.stem}_transforms.pkl")
+    legacy_path = ckpt_path.parent / "transforms.pkl"
+    if transforms_path.exists():
+        legacy_path.write_bytes(transforms_path.read_bytes())
+        transforms_path.unlink()
+    else:
+        assert legacy_path.exists()
+
+    loaded = TFTForecaster(ckpt_path=ckpt_path)
+    predictions = loaded.predict(
+        data, mode="raw", trainer=Trainer(**TRAINER_KWARGS_TEST)
+    )
+    expected = forecaster_for_test.predict(
+        data, mode="raw", trainer=Trainer(**TRAINER_KWARGS_TEST)
+    )
+
+    assert torch.allclose(predictions["prediction"], expected["prediction"])
+
+
+def test_checkpoint_predict_restores_fitted_transforms(
+    sample_pandas_data_for_test, tmp_path
+):
+    """Checkpoint-only predict must restore fitted normalizer and feature scalers."""
+    from sklearn.preprocessing import StandardScaler
+
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    dm = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+        max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+        batch_size=BATCH_SIZE_TEST,
+        target_normalizer="auto",
+        scalers={"enc_cont1": StandardScaler()},
+        train_val_test_split=(0.7, 0.3),
+    )
+    forecaster = TFTForecaster(
+        hidden_size=HIDDEN_SIZE_TEST,
+        attention_head_size=ATTENTION_HEAD_SIZE_TEST,
+        dropout=DROPOUT_TEST,
+        datamodule=dm,
+    )
+    trainer = Trainer(
+        max_epochs=1,
+        limit_train_batches=1,
+        limit_val_batches=1,
+        enable_checkpointing=True,
+        **TRAINER_KWARGS_TEST,
+    )
+    ckpt_path = forecaster.fit(
+        data,
+        trainer=trainer,
+        save_ckpt=True,
+        ckpt_dir=tmp_path / "ckpt",
+        ckpt_kwargs={"monitor": "train_loss_epoch"},
+    )
+    assert ckpt_path is not None
+    transforms_path = ckpt_path.with_name(f"{ckpt_path.stem}_transforms.pkl")
+    assert transforms_path.exists()
+
+    loaded = TFTForecaster(ckpt_path=ckpt_path)
+    restored_dm = loaded._restore_checkpoint_datamodule(data)
+    assert restored_dm._target_normalizer_fitted is True
+    assert restored_dm._feature_scalers_fitted is True
+
+    preds_fitted = forecaster.predict(
+        data, mode="raw", trainer=Trainer(**TRAINER_KWARGS_TEST)
+    )
+    preds_loaded = loaded.predict(
+        data, mode="raw", trainer=Trainer(**TRAINER_KWARGS_TEST)
+    )
+    assert torch.allclose(preds_loaded["prediction"], preds_fitted["prediction"])
+
+
+def test_checkpoint_predict_without_learned_transforms_needs_no_artifact(
+    sample_pandas_data_for_test, tmp_path
+):
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    dm = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+        max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+        batch_size=BATCH_SIZE_TEST,
+        target_normalizer=None,
+        train_val_test_split=(0.7, 0.3),
+    )
+    forecaster = TFTForecaster(
+        hidden_size=HIDDEN_SIZE_TEST,
+        attention_head_size=ATTENTION_HEAD_SIZE_TEST,
+        dropout=DROPOUT_TEST,
+        datamodule=dm,
+    )
+    ckpt_path = _fit_checkpoint_forecaster(forecaster, data, tmp_path / "ckpt")
+    _remove_checkpoint_transforms(ckpt_path)
+
+    loaded = TFTForecaster(ckpt_path=ckpt_path)
+    predictions = loaded.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+
+    assert predictions.metadata.is_prediction
+    loaded_with_datamodule = TFTForecaster(
+        ckpt_path=ckpt_path,
+        datamodule=EncoderDecoderTimeSeriesDataModule(
+            max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+            max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+            batch_size=BATCH_SIZE_TEST,
+            target_normalizer=None,
+        ),
+    )
+    supplied_predictions = loaded_with_datamodule.predict(
+        data, trainer=Trainer(**TRAINER_KWARGS_TEST)
+    )
+    assert supplied_predictions.metadata.is_prediction
+
+
+def test_checkpoint_predict_with_per_window_normalizer(
+    sample_pandas_data_for_test, tmp_path
+):
+    from pytorch_forecasting.data import EncoderNormalizer
+
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    dm = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+        max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+        batch_size=BATCH_SIZE_TEST,
+        target_normalizer=EncoderNormalizer(),
+        train_val_test_split=(0.7, 0.3),
+    )
+    forecaster = TFTForecaster(
+        hidden_size=HIDDEN_SIZE_TEST,
+        attention_head_size=ATTENTION_HEAD_SIZE_TEST,
+        dropout=DROPOUT_TEST,
+        datamodule=dm,
+    )
+    ckpt_path = _fit_checkpoint_forecaster(forecaster, data, tmp_path / "ckpt")
+    loaded = TFTForecaster(ckpt_path=ckpt_path)
+
+    restored_dm = loaded._load_datamodule(data)
+    assert restored_dm._target_normalizer_fitted is False
+    predictions = loaded.predict(
+        data, mode="raw", trainer=Trainer(**TRAINER_KWARGS_TEST)
+    )
+    expected = forecaster.predict(
+        data, mode="raw", trainer=Trainer(**TRAINER_KWARGS_TEST)
+    )
+    loaded_with_datamodule = TFTForecaster(
+        ckpt_path=ckpt_path,
+        datamodule=EncoderDecoderTimeSeriesDataModule(
+            max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+            max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+            batch_size=BATCH_SIZE_TEST,
+            target_normalizer=EncoderNormalizer(),
+        ),
+    )
+    supplied_predictions = loaded_with_datamodule.predict(
+        data, trainer=Trainer(**TRAINER_KWARGS_TEST)
+    )
+
+    assert torch.allclose(predictions["prediction"], expected["prediction"])
+    assert supplied_predictions.metadata.is_prediction
+
+
+def test_checkpoint_predict_with_auto_per_window_normalizer(
+    sample_pandas_data_for_test, tmp_path
+):
+    from pytorch_forecasting.data import EncoderNormalizer
+
+    frames = [
+        sample_pandas_data_for_test.assign(
+            time_idx=sample_pandas_data_for_test["time_idx"] + offset
+        )
+        for offset in (0, 20, 40)
+    ]
+    data = _make_forecaster_data(pd.concat(frames, ignore_index=True))
+    dm = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=30,
+        min_encoder_length=2,
+        max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+        batch_size=BATCH_SIZE_TEST,
+        target_normalizer="auto",
+        train_val_test_split=(0.7, 0.3),
+    )
+    forecaster = TFTForecaster(
+        hidden_size=HIDDEN_SIZE_TEST,
+        attention_head_size=ATTENTION_HEAD_SIZE_TEST,
+        dropout=DROPOUT_TEST,
+        datamodule=dm,
+    )
+    ckpt_path = _fit_checkpoint_forecaster(forecaster, data, tmp_path / "ckpt")
+    normalizer = forecaster.datamodule_._target_normalizer
+    assert isinstance(normalizer._scaler, EncoderNormalizer)
+    assert normalizer.fit_per_sequence is True
+    assert forecaster.datamodule_._target_normalizer_fitted is False
+
+    loaded = TFTForecaster(ckpt_path=ckpt_path)
+    predictions = loaded.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+
+    assert predictions.metadata.is_prediction
+
+
+def test_checkpoint_predict_rejects_different_schema(
+    sample_pandas_data_for_test, tmp_path
+):
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    forecaster = TFTForecaster(
+        hidden_size=HIDDEN_SIZE_TEST,
+        attention_head_size=ATTENTION_HEAD_SIZE_TEST,
+        dropout=DROPOUT_TEST,
+        datamodule=EncoderDecoderTimeSeriesDataModule(
+            max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+            max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+            batch_size=BATCH_SIZE_TEST,
+            target_normalizer="auto",
+            train_val_test_split=(0.7, 0.3),
+        ),
+    )
+    ckpt_path = _fit_checkpoint_forecaster(forecaster, data, tmp_path / "ckpt")
+    different_schema = _make_forecaster_data(
+        sample_pandas_data_for_test, num=("dec_known_cont",)
+    )
+
+    loaded = TFTForecaster(ckpt_path=ckpt_path)
+    with pytest.raises(ValueError, match="same schema"):
+        loaded.predict(different_schema, trainer=Trainer(**TRAINER_KWARGS_TEST))
+
+
+def test_checkpoint_predict_rejects_unfitted_supplied_global_transforms(
+    sample_pandas_data_for_test, tmp_path
+):
+    from sklearn.preprocessing import StandardScaler
+
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    dm_kwargs = {
+        "max_encoder_length": MAX_ENCODER_LENGTH_TEST,
+        "max_prediction_length": MAX_PREDICTION_LENGTH_TEST,
+        "batch_size": BATCH_SIZE_TEST,
+        "target_normalizer": "auto",
+        "scalers": {"enc_cont1": StandardScaler()},
+        "train_val_test_split": (0.7, 0.3),
+    }
+    forecaster = TFTForecaster(
+        hidden_size=HIDDEN_SIZE_TEST,
+        attention_head_size=ATTENTION_HEAD_SIZE_TEST,
+        dropout=DROPOUT_TEST,
+        datamodule=EncoderDecoderTimeSeriesDataModule(**dm_kwargs),
+    )
+    ckpt_path = _fit_checkpoint_forecaster(forecaster, data, tmp_path / "ckpt")
+    supplied_datamodule = EncoderDecoderTimeSeriesDataModule(**dm_kwargs)
+    loaded = TFTForecaster(ckpt_path=ckpt_path, datamodule=supplied_datamodule)
+
+    with pytest.raises(RuntimeError, match="target normalizer is not fitted"):
+        loaded.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+
+    supplied_datamodule._target_normalizer = forecaster.datamodule_._target_normalizer
+    supplied_datamodule._target_normalizer_fitted = True
+    with pytest.raises(RuntimeError, match="feature scalers are not fitted"):
+        loaded.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+
+
+def test_checkpoint_predict_missing_or_incomplete_transforms_raises(
+    sample_pandas_data_for_test, tmp_path
+):
+    """Checkpoint-only predict must fail if fitted transform state is missing."""
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    dm = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+        max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+        batch_size=BATCH_SIZE_TEST,
+        target_normalizer="auto",
+        train_val_test_split=(0.7, 0.3),
+    )
+    forecaster = TFTForecaster(
+        hidden_size=HIDDEN_SIZE_TEST,
+        attention_head_size=ATTENTION_HEAD_SIZE_TEST,
+        dropout=DROPOUT_TEST,
+        datamodule=dm,
+    )
+    trainer = Trainer(
+        max_epochs=1,
+        limit_train_batches=1,
+        limit_val_batches=1,
+        enable_checkpointing=True,
+        **TRAINER_KWARGS_TEST,
+    )
+    ckpt_path = forecaster.fit(
+        data,
+        trainer=trainer,
+        save_ckpt=True,
+        ckpt_dir=tmp_path / "ckpt",
+        ckpt_kwargs={"monitor": "train_loss_epoch"},
+    )
+    _remove_checkpoint_transforms(ckpt_path)
+    transforms_path = ckpt_path.with_name(f"{ckpt_path.stem}_transforms.pkl")
+
+    loaded_missing = TFTForecaster(ckpt_path=ckpt_path)
+    with pytest.raises(RuntimeError, match="transforms.pkl"):
+        loaded_missing.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+
+    with open(transforms_path, "wb") as f:
+        pickle.dump({"_target_normalizer_fitted": False}, f)
+
+    loaded_incomplete = TFTForecaster(ckpt_path=ckpt_path)
+    with pytest.raises(RuntimeError, match="missing fitted transform state"):
+        loaded_incomplete.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+
+    # Passing an already-fitted datamodule still works without transforms.pkl.
+    transforms_path.unlink()
+    loaded_with_dm = TFTForecaster(
+        ckpt_path=ckpt_path, datamodule=forecaster.datamodule_
+    )
+    preds = loaded_with_dm.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+    assert preds.metadata.is_prediction
+
+
+def test_checkpoint_saves_transforms_for_last_and_best_k_models(
+    sample_pandas_data_for_test, tmp_path
+):
+    """Every retained checkpoint (last and best_k) must receive its own transforms."""
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    dm = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+        max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+        batch_size=BATCH_SIZE_TEST,
+        target_normalizer="auto",
+        train_val_test_split=(0.7, 0.3),
+    )
+    forecaster = TFTForecaster(
+        hidden_size=HIDDEN_SIZE_TEST,
+        attention_head_size=ATTENTION_HEAD_SIZE_TEST,
+        dropout=DROPOUT_TEST,
+        datamodule=dm,
+    )
+    trainer = Trainer(
+        max_epochs=2,
+        limit_train_batches=1,
+        limit_val_batches=1,
+        enable_checkpointing=True,
+        **TRAINER_KWARGS_TEST,
+    )
+    best_path = forecaster.fit(
+        data,
+        trainer=trainer,
+        save_ckpt=True,
+        ckpt_dir=tmp_path / "ckpt",
+        ckpt_kwargs={
+            "monitor": "train_loss_epoch",
+            "save_top_k": 2,
+            "save_last": True,
+        },
+    )
+    assert best_path is not None
+
+    ckpt_files = list((tmp_path / "ckpt").glob("*.ckpt"))
+    assert len(ckpt_files) >= 2
+    assert any(p.name == "last.ckpt" for p in ckpt_files)
+
+    for ckpt in ckpt_files:
+        transforms_file = ckpt.with_name(f"{ckpt.stem}_transforms.pkl")
+        assert transforms_file.exists()
+        loaded = TFTForecaster(ckpt_path=ckpt)
+        preds = loaded.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+        assert preds.metadata.is_prediction

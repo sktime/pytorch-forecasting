@@ -1,3 +1,4 @@
+import copy
 import inspect
 from pathlib import Path
 import pickle
@@ -6,6 +7,7 @@ from typing import Any
 from lightning import Trainer
 from lightning.pytorch.callbacks import ModelCheckpoint, ModelSummary
 from lightning.pytorch.core.datamodule import LightningDataModule
+from lightning.pytorch.trainer.states import TrainerStatus
 import torch
 import yaml
 
@@ -68,13 +70,14 @@ class BaseForecaster(_BasePtObject_v2):
         self._loaded_model_cfg = self._load_config(
             None, ckpt_path=self.ckpt_path, auto_file_name="model_cfg.pkl"
         )
+        self._loaded_transforms = self._load_checkpoint_transforms(self.ckpt_path)
 
         self.model = None
         self.trainer_ = None
         self.datamodule_ = None
         self._is_fitted = False
         if self.ckpt_path:
-            self._build_model(metadata=self.metadata)
+            self.model = self._build_model(metadata=self.metadata)
 
     @staticmethod
     def _load_config(
@@ -113,6 +116,24 @@ class BaseForecaster(_BasePtObject_v2):
             raise ValueError(
                 f"Unsupported config format: {suffix}. Use .yaml, .yml, or .pkl"
             )
+
+    @staticmethod
+    def _load_checkpoint_transforms(ckpt_path: str | Path | None) -> dict:
+        """Load checkpoint-specific transforms, falling back to the legacy file."""
+        if ckpt_path is None:
+            return {}
+
+        checkpoint = Path(ckpt_path)
+        transforms_path = checkpoint.parent / "transforms.pkl"
+        if checkpoint.name:
+            checkpoint_transforms = checkpoint.with_name(
+                f"{checkpoint.stem}_transforms.pkl"
+            )
+            if checkpoint_transforms.exists():
+                transforms_path = checkpoint_transforms
+        if not transforms_path.exists():
+            return {}
+        return BaseForecaster._load_config(transforms_path)
 
     @classmethod
     def get_cls(cls):
@@ -175,11 +196,12 @@ class BaseForecaster(_BasePtObject_v2):
         """Instantiates the model, either from a checkpoint or from config."""
         model_cls = self.get_cls()
         if self.ckpt_path:
-            self.model = model_cls.load_from_checkpoint(
-                self.ckpt_path, metadata=metadata, **self._loaded_model_cfg
+            return model_cls.load_from_checkpoint(
+                self.ckpt_path,
+                metadata=metadata,
+                **copy.deepcopy(self._loaded_model_cfg),
             )
-        else:
-            self.model = model_cls(**self.model_cfg, metadata=metadata)
+        return model_cls(**copy.deepcopy(self.model_cfg), metadata=metadata)
 
     def _build_datamodule(self, data: TimeSeries) -> LightningDataModule:
         """Attach ``data`` to the configured datamodule, with no fitted transforms."""
@@ -188,6 +210,56 @@ class BaseForecaster(_BasePtObject_v2):
             dm = self.get_datamodule_cls()(**self._loaded_datamodule_cfg)
         return dm.with_data(data)
 
+    @staticmethod
+    def _required_transform_state(dm: LightningDataModule) -> list[str]:
+        """Return fitted-state attributes needed by this datamodule's transforms."""
+        required = []
+        target_normalizer = getattr(dm, "_target_normalizer", None)
+        target_scaler = getattr(target_normalizer, "_scaler", target_normalizer)
+        target_config = getattr(dm, "target_normalizer", None)
+        target_is_auto = (
+            target_normalizer is None
+            and isinstance(target_config, str)
+            and target_config.lower() == "auto"
+        )
+        if hasattr(dm, "_target_normalizer_fitted") and (
+            target_is_auto
+            or (
+                target_normalizer is not None
+                and target_scaler is not None
+                and (
+                    getattr(target_normalizer, "is_multi", False)
+                    or not getattr(target_normalizer, "fit_per_sequence", False)
+                )
+            )
+        ):
+            required.extend(("_target_normalizer", "_target_normalizer_fitted"))
+
+        if hasattr(dm, "_feature_scalers_fitted") and any(
+            getattr(scaler, "_scaler", scaler) is not None
+            and not getattr(scaler, "fit_per_sequence", False)
+            for scaler in getattr(dm, "_scalers", {}).values()
+        ):
+            required.extend(("_scalers", "_feature_scalers_fitted"))
+        return required
+
+    @staticmethod
+    def _validate_checkpoint_datamodule(dm: LightningDataModule) -> None:
+        """Ensure any global transforms needed for checkpoint prediction are fitted."""
+        required = BaseForecaster._required_transform_state(dm)
+        if "_target_normalizer_fitted" in required and not getattr(
+            dm, "_target_normalizer_fitted", False
+        ):
+            raise RuntimeError(
+                "Cannot predict from checkpoint: target normalizer is not fitted."
+            )
+        if "_feature_scalers_fitted" in required and not getattr(
+            dm, "_feature_scalers_fitted", False
+        ):
+            raise RuntimeError(
+                "Cannot predict from checkpoint: feature scalers are not fitted."
+            )
+
     def _resolve_trainer(self, trainer: Trainer | None) -> Trainer:
         if trainer is not None:
             return trainer
@@ -195,16 +267,47 @@ class BaseForecaster(_BasePtObject_v2):
             return Trainer()
         return _clone_trainer(self.trainer)
 
+    def _restore_checkpoint_datamodule(self, data: TimeSeries) -> LightningDataModule:
+        """Build a datamodule from checkpoint config and restore fitted transforms."""
+        dm = self.get_datamodule_cls()(**self._loaded_datamodule_cfg)
+        required = self._required_transform_state(dm)
+        if required and not self._loaded_transforms:
+            raise RuntimeError(
+                "Cannot predict from checkpoint without fitted transforms: "
+                "'transforms.pkl' was not found next to the checkpoint. Pass a "
+                "fitted `datamodule` or re-save the checkpoint with "
+                "`fit(..., save_ckpt=True)`."
+            )
+
+        missing = [name for name in required if name not in self._loaded_transforms]
+        if missing:
+            raise RuntimeError(
+                "Cannot predict from checkpoint: missing fitted transform "
+                f"state {missing} in 'transforms.pkl'."
+            )
+
+        for attr, value in self._loaded_transforms.items():
+            if hasattr(dm, attr):
+                setattr(dm, attr, value)
+
+        self._validate_checkpoint_datamodule(dm)
+
+        return dm.with_data(data)
+
     def _load_datamodule(self, data: TimeSeries) -> LightningDataModule:
         """Build the prediction datamodule, with the transforms fitted in ``fit``."""
         if self._is_fitted:
             dm = self.datamodule_.with_data(data)
+        elif self.ckpt_path and self.datamodule is None:
+            dm = self._restore_checkpoint_datamodule(data)
         else:
             dm = self._build_datamodule(data)
+        if self.ckpt_path and not self._is_fitted:
+            self._validate_checkpoint_datamodule(dm)
         dm.setup(stage="predict")
         return dm
 
-    def _save_artifact(self, output_dir: Path):
+    def _save_artifact(self, output_dir: Path, checkpoint_path: Path | None = None):
         """Save all configuration artifacts."""
         output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -217,6 +320,26 @@ class BaseForecaster(_BasePtObject_v2):
         if self.datamodule_ is not None and hasattr(self.datamodule_, "metadata"):
             with open(output_dir / "metadata.pkl", "wb") as f:
                 pickle.dump(self.datamodule_.metadata, f)
+
+        if self.datamodule_ is not None:
+            transforms = {}
+            for attr in (
+                "_target_normalizer",
+                "_target_normalizer_fitted",
+                "_scalers",
+                "_feature_scalers_fitted",
+                "time_series_metadata",
+            ):
+                if hasattr(self.datamodule_, attr):
+                    transforms[attr] = getattr(self.datamodule_, attr)
+            if transforms:
+                transforms_path = (
+                    checkpoint_path.with_name(f"{checkpoint_path.stem}_transforms.pkl")
+                    if checkpoint_path is not None and checkpoint_path.name
+                    else output_dir / "transforms.pkl"
+                )
+                with open(transforms_path, "wb") as f:
+                    pickle.dump(transforms, f)
 
     def fit(
         self,
@@ -252,15 +375,22 @@ class BaseForecaster(_BasePtObject_v2):
         -------
         Optional[Path]
             The path to the best model checkpoint if `save_ckpt=True`, else None.
+
+        Notes
+        -----
+        If ``trainer.fit()`` raises during a refit, the previous fitted state is
+        retained. If the first fit fails, the forecaster remains unfitted. If
+        saving the artifacts fails after training succeeds, ``fit`` raises but
+        the trained model remains published and marked as fitted.
         """
-        self.datamodule_ = self._build_datamodule(data)
+        datamodule = self._build_datamodule(data)
 
         # the model is built only here, because only now are its input
         # shapes known - they come from the metadata of the data module
-        metadata = self.datamodule_.metadata
-        self._build_model(metadata)
+        metadata = datamodule.metadata
+        model = self._build_model(metadata)
 
-        self.trainer_ = self._resolve_trainer(trainer)
+        trainer_ = self._resolve_trainer(trainer)
         checkpoint_cb = None
         if save_ckpt:
             ckpt_dir = Path(ckpt_dir)
@@ -275,13 +405,28 @@ class BaseForecaster(_BasePtObject_v2):
             if ckpt_kwargs:
                 default_ckpt_kwargs.update(ckpt_kwargs)
             checkpoint_cb = ModelCheckpoint(**default_ckpt_kwargs)
-            self.trainer_.callbacks.append(checkpoint_cb)
+            trainer_.callbacks.append(checkpoint_cb)
 
-        self.trainer_.fit(self.model, datamodule=self.datamodule_, **trainer_fit_kwargs)
+        trainer_.fit(model, datamodule=datamodule, **trainer_fit_kwargs)
+        if trainer_.state.status == TrainerStatus.INTERRUPTED:
+            raise RuntimeError("fit was interrupted before training finished")
+        self.datamodule_ = datamodule
+        self.model = model
+        self.trainer_ = trainer_
         self._is_fitted = True
         if save_ckpt and checkpoint_cb:
             best_model_path = Path(checkpoint_cb.best_model_path)
-            self._save_artifact(best_model_path.parent)
+            retained_paths: list[Path] = [best_model_path]
+            for extra in (
+                getattr(checkpoint_cb, "last_model_path", ""),
+                *getattr(checkpoint_cb, "best_k_models", {}).keys(),
+            ):
+                if extra:
+                    extra_path = Path(extra)
+                    if extra_path not in retained_paths:
+                        retained_paths.append(extra_path)
+            for ckpt in retained_paths:
+                self._save_artifact(ckpt.parent, ckpt)
             print(f"Artifacts saved in: {best_model_path.parent}")
             return best_model_path
         return None
@@ -336,6 +481,9 @@ class BaseForecaster(_BasePtObject_v2):
             scaled space the model works in. For ``mode="raw"``, the model's
             output dict, also not rescaled.
         """
+        if not self.ckpt_path:
+            self._check_is_fitted("predict")
+
         if self.model is None:
             raise RuntimeError(
                 "Model is not initialized. Call `fit` or pass `ckpt_path`."
