@@ -5,11 +5,16 @@ M Layer v2
     Please note that the v2 modules are currently in active-development and is in beta right now, so please use this API with caution.
     See complete documentation for v2 API :doc:`here <api_v2>` and stable v1 documentation :doc:`here <api>`.
 
-.. _models:
+.. _m-layer-v2:
 
 .. currentmodule:: pytorch_forecasting
 
 The forecasting models in the V2 ecosystem are designed with a strict emphasis on modularity and separation of concerns. The architecture decouples algorithmic logic from data processing, ensuring that models act as pure, data-agnostic PyTorch Lightning instances.
+
+Use the model's Forecaster for the ``fit`` and ``predict`` interface. To train
+the M layer directly, use the metadata from a compatible DataModule to
+initialize the model and pass both to a Lightning ``Trainer``. See
+:doc:`Models v2 <models_v2>` for examples of both workflows.
 
 Available Models
 ----------------
