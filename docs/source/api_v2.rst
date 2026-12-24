@@ -2,8 +2,8 @@ API v2
 ======
 
 .. warning::
-    Please note that the v2 modules are currently in active development and are in beta. Please use this API with caution.
-    See the stable v1 documentation :doc:`here <api>` for production use.
+    Please note that the v2 modules are currently in active-development and is in beta right now, so please use this API with caution.
+    See v1 documentation :doc:`here <api>` - it is stable and can be used in the production pipelines.
 
 .. currentmodule:: pytorch_forecasting
 
@@ -11,9 +11,9 @@ We are currently developing version 2 of PyTorch Forecasting. The primary object
 
 The key structural changes and design philosophies driving V2 include:
 
-* **Decoupling Models and Data Structures:** In the original API, models are tightly coupled with the :py:class:`~data.timeseries.TimeSeriesDataSet` class. V2 reduces this dependency, allowing forecasting models to work with a more flexible data interface and standard PyTorch components.
-* **Unified Forecaster API:** V2 introduces a high-level Forecaster interface that provides standardized ``fit()`` and ``predict()`` workflows across forecasting architectures. Advanced users can still interact directly with the underlying PyTorch Lightning models.
-* **Simplified User Journey:** These architectural changes reduce the boilerplate required to configure data, initialize models, train forecasting models, and generate predictions.
+* **Decoupling Models and Data Structures:** In the original API, models are heavily tightly coupled with the :py:class:`~data.timeseries.TimeSeriesDataSet` class. V2 systematically reduces this strict dependency. By decoupling the forecasting models from specific data-handling classes, the models become more modular and can interface more seamlessly with standard PyTorch tensors, data loaders, and external data pipelines.
+* **Unified API with Exchangeable Models:** V2 introduces a high-level Forecaster interface providing a standardized ``fit()`` and ``predict()`` workflow, making it effortless to swap between different forecasting architectures. Crucially, this does not replace the PyTorch Lightning interface—advanced users retain full access to interact with the underlying models directly at a lower level.
+* **Simplified User Journey:** Consequently, these architectural changes drastically reduce the amount of boilerplate code required to set up data, initialize models, and generate predictions, allowing users to move from raw data to forecasting more efficiently.
 
 The New Layered Architecture
 ----------------------------
@@ -34,18 +34,18 @@ Predictions can be converted to a pandas DataFrame using the ``to_pandas()`` met
 
 .. code-block:: python
 
-    predictions = forecaster.predict()
+    predictions = forecaster.predict(data)
     predictions_df = predictions.to_pandas()
 
 Metrics in V2
 -------------
 
-Currently, API v2 uses the same metrics suite as API v1 to maintain consistency during the transition. Native support for standard ``torch.nn`` metrics and loss functions may be introduced in future releases.
+Currently, API-v2 leverages the exact same metrics suite established in API-v1 to ensure predictive consistency and reliability during the transition. However, to further align with the broader PyTorch ecosystem, we plan to introduce native support for standard ``torch.nn`` metrics and loss functions in future releases.
 
 We Need Your Feedback
 ---------------------
 
-API v2 is being developed for the community, and your feedback is important. We encourage you to try the new modules, test them, and share suggestions for improvements before the final release.
+The API-v2 is being built for the community, and your input is critical to ensuring it meets your needs. We encourage you to try out the new modules, test them, and let us know what changes, features, or refinements you would like to see before the final release.
 
 Join the discussion and track our progress on GitHub:
 

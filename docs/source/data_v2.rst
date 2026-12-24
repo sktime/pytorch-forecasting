@@ -2,8 +2,8 @@ Data v2
 =======
 
 .. warning::
-    Please note that the v2 modules are currently in active development and are in beta. Please use this API with caution.
-    See the complete v2 API documentation :doc:`here <api_v2>` and the stable v1 documentation :doc:`here <api>`.
+    Please note that the v2 modules are currently in active-development and is in beta right now, so please use this API with caution.
+    See complete documentation for v2 API :doc:`here <api_v2>` and stable v1 documentation :doc:`here <api>`.
 
 .. currentmodule:: pytorch_forecasting
 
@@ -61,7 +61,7 @@ This is useful when applying an already configured data pipeline to another data
 
 Different forecasting architectures require specific input shapes and structures, such as standard sequential batches or encoder-decoder batches. API v2 therefore provides different DataModule implementations.
 
-Each model is designed to work with one or more compatible DataModules. You can check the compatibility overview table in the **:doc:`v2 Models <models_v2>`** documentation to identify the appropriate DataModule for a model.
+Each model is optimally designed to be compatible with one or more specific DataModules. You can easily verify which DataModule pairs correctly with your chosen model by checking the compatibility overview table in the **:doc:`v2 Models <m_layer_v2>`** documentation.
 
 .. autoclass:: pytorch_forecasting.data.data_module._tslib_data_module.TslibDataModule
    :noindex:
@@ -71,7 +71,7 @@ Each model is designed to work with one or more compatible DataModules. You can 
 API Reference
 -------------
 
-See the detailed API documentation for the v2 data classes below:
+See the detailed API documentation for the V2 data classes below:
 
 .. currentmodule:: pytorch_forecasting
 
