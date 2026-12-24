@@ -48,7 +48,7 @@ Join the discussion and track our progress on GitHub:
 
     Data <data_v2>
     Models <models_v2>
-    Package <pkg_v2>
+    Forecaster <forecaster_v2>
     Metrics <metrics>
     Registry <registry>
     Utils <utils>
