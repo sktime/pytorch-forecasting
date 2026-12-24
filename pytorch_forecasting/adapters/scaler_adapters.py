@@ -206,46 +206,32 @@ class ScalerAdapter:
             res = res.squeeze(-1)
         return res
 
-    def transform_sequence(
-        self, data: ArrayLike, X: pd.DataFrame = None
-    ) -> torch.Tensor:
-        """Transform only per-sequence sub-normalizers.
+    def _sequence_adapters(self, n_targets: int) -> list["ScalerAdapter"]:
+        return self._sub_adapters if self.is_multi else [self] * n_targets
 
-        Parameters
-        ----------
-        data : tensor, ndarray, or Series
-            Shape ``(enc_length,)`` or ``(enc_length, n_targets)``.
-
-        Returns
-        -------
-        torch.Tensor
-            Same shape as input.
-        """
-        if not self.is_multi:
-            return (
-                self.transform(data, X) if self.fit_per_sequence else _to_tensor(data)
-            )
-
-        t = _to_tensor(data)
-        if t.ndim == 1:
-            t = t.unsqueeze(-1)
-
-        columns = []
-        for idx, sub in enumerate(self._sub_adapters):
-            col = t[:, idx]
-            col = sub.transform(col, X) if sub.fit_per_sequence else col
-            columns.append(col.unsqueeze(-1))
-
-        res = torch.cat(columns, dim=-1)
-        if _to_tensor(data).ndim == 1 and res.ndim == 2 and res.shape[-1] == 1:
-            res = res.squeeze(-1)
-        return res
+    def transform_window(
+        self, encoder: torch.Tensor, decoder: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Fit each target on its encoder and apply that fit to both slices."""
+        encoder_columns = []
+        decoder_columns = []
+        for idx, adapter in enumerate(self._sequence_adapters(encoder.shape[1])):
+            history = encoder[:, idx]
+            future = decoder[:, idx]
+            if adapter.fit_per_sequence:
+                history = adapter.fit_transform(history)
+                future = adapter.transform(future)
+            encoder_columns.append(history)
+            decoder_columns.append(future)
+        return torch.stack(encoder_columns, dim=-1), torch.stack(
+            decoder_columns, dim=-1
+        )
 
     def inverse_transform_sequence(
         self, targets: list[torch.Tensor], encoder_target: torch.Tensor
     ) -> list[torch.Tensor]:
         """Restore a window using the normalization fitted on its encoder."""
-        adapters = self._sub_adapters if self.is_multi else [self]
+        adapters = self._sequence_adapters(len(targets))
         restored = []
         for idx, (adapter, target) in enumerate(zip(adapters, targets)):
             if adapter.fit_per_sequence:

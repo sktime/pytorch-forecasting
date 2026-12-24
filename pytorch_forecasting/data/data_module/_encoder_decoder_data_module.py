@@ -530,11 +530,14 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
         if normalizer.fit_per_sequence:
             if not windows:
                 return y
+            raw_targets = {
+                series_idx: self.time_series[series_idx]["y"]
+                for series_idx in {window[0] for window in windows}
+            }
             restored_windows = []
             for idx, (series_idx, start_idx, enc_length, _) in enumerate(windows):
-                history = self.time_series[series_idx]["y"][
-                    start_idx : start_idx + enc_length
-                ].float()
+                history = raw_targets[series_idx][start_idx : start_idx + enc_length]
+                history = history.float()
                 if history.ndim == 1:
                     history = history.unsqueeze(-1)
                 restored_windows.append(
@@ -782,15 +785,10 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
             positions = torch.arange(data["length"])
 
             target_past = data["target"][encoder_indices]
-
-            # apply encoder normalizer on target_past.
+            y = data["target"][decoder_indices]
             normalizer = self.data_module._target_normalizer
             if normalizer is not None and normalizer.fit_per_sequence:
-                target_past = (
-                    self.data_module._target_normalizer.fit_transform_sequence(
-                        target_past
-                    )
-                )
+                target_past, y = normalizer.transform_window(target_past, y)
 
             target_original_past = data["target_original"][encoder_indices]
             valid_mask = ~torch.isnan(target_original_past)
@@ -930,11 +928,6 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
                     x["static_continuous_features"] = torch.zeros(
                         (1, 0), dtype=torch.float32
                     )
-
-            y = data["target"][decoder_indices]
-
-            if normalizer is not None and normalizer.fit_per_sequence:
-                y = normalizer.transform_sequence(y)
 
             if y.shape[-1] > 1:
                 y = [y[:, i] for i in range(y.shape[-1])]

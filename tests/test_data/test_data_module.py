@@ -820,11 +820,16 @@ def test_inverse_transform_restores_target(normalizer):
     [
         [TorchNormalizer(), GroupNormalizer(groups=["group"])],
         [EncoderNormalizer(), TorchNormalizer()],
+        "shared-slot",
+        EncoderNormalizer(),
     ],
-    ids=["per-target", "per-sequence-sub"],
+    ids=["per-target", "per-sequence-sub", "shared-slot", "single-normalizer"],
 )
 def test_inverse_transform_restores_multi_target(normalizers):
-    """Chcks if Each target is restored with its own normalizer, or left as it was."""
+    """Check that every decoder target is restored to its original units."""
+    if normalizers == "shared-slot":
+        shared = EncoderNormalizer()
+        normalizers = [shared, shared]
     df = pd.DataFrame(
         {
             "group": np.repeat([0, 1], 40),
@@ -859,6 +864,26 @@ def test_inverse_transform_restores_multi_target(normalizers):
     for i in range(2):
         expected = _raw_decoder_targets(ts, predict_dm.predict_windows, i)
         torch.testing.assert_close(restored[i], expected, rtol=1e-4, atol=1e-2)
+
+
+def test_target_and_feature_can_share_encoder_normalizer():
+    ts = make_timeseries(offset=1000.0, seed=0, num_groups=3, seq_length=40)
+    normalizer = EncoderNormalizer()
+    dm = EncoderDecoderTimeSeriesDataModule(
+        time_series=ts,
+        max_encoder_length=10,
+        max_prediction_length=5,
+        target_normalizer=normalizer,
+        scalers={"cont_feat1": normalizer},
+    )
+    dm.setup("fit")
+    dm.setup("predict")
+
+    y = torch.cat([y for _, y in dm.predict_dataloader()])
+    expected = _raw_decoder_targets(ts, dm.predict_windows)
+    restored = dm._inverse_transform_target(y, dm.predict_windows)
+
+    torch.testing.assert_close(restored, expected, rtol=1e-4, atol=1e-2)
 
 
 def test_data_less_module_becomes_usable_with_data():
