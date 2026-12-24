@@ -1673,7 +1673,7 @@ class TimeSeriesDataSet(Dataset):
             dataset from which to copy parameters
         data : pd.DataFrame
             data from which new dataset will be generated
-        stop_randomization : bool, optional, default=None
+        stop_randomization : bool, optional, default=False
             Whether to stop randomizing encoder and decoder lengths,
             useful for validation set.
         predict : bool, optional, default=False
