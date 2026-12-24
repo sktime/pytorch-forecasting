@@ -51,7 +51,7 @@ class TimeXer(TslibBaseModel):
         Dimension of the feed-forward network in the transformer architecture.
     dropout: float, default=0.1
         Dropout rate for regularization. This is used throughout the model to prevent overfitting.
-    patch_length: int, default=24
+    patch_length: int, default=4
         Length of each non-overlapping patch for endogenous variable tokenization.
     factor: int, default=5
         Factor for the attention mechanism, controlling the number of keys and values.
