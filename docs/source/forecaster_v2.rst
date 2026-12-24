@@ -37,7 +37,10 @@ per forecast step. Additional outputs can be requested through ``return_info``.
 These are stored in the ``info`` dictionary, except for ``"y"``, which is added
 to the data as actual target columns.
 
-The returned predictions are in the space of the fitted target normalizer.
+When using a fitted global target normalizer, ``prediction_columns()`` applies
+the inverse transform so predictions are returned in the original target units.
+An exception applies to per-window normalizers such as ``EncoderNormalizer``,
+where predictions remain in the normalizer's space.
 To obtain a pandas DataFrame, call ``to_pandas()`` on the returned
 ``TimeSeries`` object.
 
@@ -75,10 +78,13 @@ First, prepare a simple time series dataset:
         + time_idx * 0.02
     )
 
+    feature = np.cos(time_idx * 0.1)
+
     data = pd.DataFrame(
         {
             "series": series,
             "time_idx": time_idx,
+            "feature": feature,
             "target": target,
         }
     )
@@ -88,6 +94,7 @@ First, prepare a simple time series dataset:
         time="time_idx",
         target="target",
         group=["series"],
+        known=["feature"],
     )
 
 Next, configure the data module and forecaster:
