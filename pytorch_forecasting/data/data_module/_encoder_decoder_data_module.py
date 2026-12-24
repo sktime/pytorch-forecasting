@@ -501,8 +501,9 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
 
         Works for ``TorchNormalizer``, ``GroupNormalizer``, scikit-learn scalers
         and a ``MultiNormalizer`` of these, with each target mapped by its own
-        normalizer. Outputs stay unchanged for ``EncoderNormalizer``, which is
-        fitted per window, and for label encoded targets. A ``transformation``
+        normalizer. For a target fitted per window, the encoder history
+        supplies the fitted parameters. Label encoded targets stay unchanged.
+        A transformation
         is reversed the way the normalizer reverses network outputs, e.g. with
         ``exp`` for ``"log1p"``.
 
@@ -521,10 +522,35 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
             ``y`` in the units of the original target, with the same shape and
             type as the input.
         """
-        if self._target_normalizer is None or not self._target_normalizer_fitted:
+        normalizer = self._target_normalizer
+        if normalizer is None:
             return y
 
         targets = list(y) if isinstance(y, (list, tuple)) else [y]
+        if normalizer.fit_per_sequence:
+            if not windows:
+                return y
+            raw_targets = {
+                series_idx: self.time_series[series_idx]["y"]
+                for series_idx in {window[0] for window in windows}
+            }
+            restored_windows = []
+            for idx, (series_idx, start_idx, enc_length, _) in enumerate(windows):
+                history = raw_targets[series_idx][start_idx : start_idx + enc_length]
+                history = history.float()
+                if history.ndim == 1:
+                    history = history.unsqueeze(-1)
+                restored_windows.append(
+                    normalizer.inverse_transform_sequence(
+                        [target[idx] for target in targets], history
+                    )
+                )
+            restored = [torch.stack(items) for items in zip(*restored_windows)]
+            return restored if isinstance(y, (list, tuple)) else restored[0]
+
+        if not self._target_normalizer_fitted:
+            return y
+
         n_windows, pred_len = targets[0].shape[:2]
 
         frames = [self._get_group_dataframe(w[0], pred_len) for w in windows]
@@ -759,15 +785,10 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
             positions = torch.arange(data["length"])
 
             target_past = data["target"][encoder_indices]
-
-            # apply encoder normalizer on target_past.
+            y = data["target"][decoder_indices]
             normalizer = self.data_module._target_normalizer
             if normalizer is not None and normalizer.fit_per_sequence:
-                target_past = (
-                    self.data_module._target_normalizer.fit_transform_sequence(
-                        target_past
-                    )
-                )
+                target_past, y = normalizer.transform_window(target_past, y)
 
             target_original_past = data["target_original"][encoder_indices]
             valid_mask = ~torch.isnan(target_original_past)
@@ -907,8 +928,6 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
                     x["static_continuous_features"] = torch.zeros(
                         (1, 0), dtype=torch.float32
                     )
-
-            y = data["target"][decoder_indices]
 
             if y.shape[-1] > 1:
                 y = [y[:, i] for i in range(y.shape[-1])]

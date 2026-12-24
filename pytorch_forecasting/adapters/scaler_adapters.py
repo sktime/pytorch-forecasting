@@ -1,3 +1,5 @@
+from copy import copy
+
 import pandas as pd
 import torch
 
@@ -198,7 +200,50 @@ class ScalerAdapter:
             col = t[:, idx]
             col = sub.fit_transform(col, X) if sub.fit_per_sequence else col
             columns.append(col.unsqueeze(-1))
-        return torch.cat(columns, dim=-1)
+
+        res = torch.cat(columns, dim=-1)
+        if _to_tensor(data).ndim == 1 and res.ndim == 2 and res.shape[-1] == 1:
+            res = res.squeeze(-1)
+        return res
+
+    def _sequence_adapters(self, n_targets: int) -> list["ScalerAdapter"]:
+        return self._sub_adapters if self.is_multi else [self] * n_targets
+
+    def transform_window(
+        self, encoder: torch.Tensor, decoder: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Fit each target on its encoder and apply that fit to both slices."""
+        encoder_columns = []
+        decoder_columns = []
+        for idx, adapter in enumerate(self._sequence_adapters(encoder.shape[1])):
+            history = encoder[:, idx]
+            future = decoder[:, idx]
+            if adapter.fit_per_sequence:
+                history = adapter.fit_transform(history)
+                future = adapter.transform(future)
+            encoder_columns.append(history)
+            decoder_columns.append(future)
+        return torch.stack(encoder_columns, dim=-1), torch.stack(
+            decoder_columns, dim=-1
+        )
+
+    def inverse_transform_sequence(
+        self, targets: list[torch.Tensor], encoder_target: torch.Tensor
+    ) -> list[torch.Tensor]:
+        """Restore a window using the normalization fitted on its encoder."""
+        adapters = self._sequence_adapters(len(targets))
+        restored = []
+        for idx, (adapter, target) in enumerate(zip(adapters, targets)):
+            if adapter.fit_per_sequence:
+                scaler = copy(adapter._scaler)
+                history = encoder_target[:, idx]
+                scaler.fit(history)
+                params = scaler.get_parameters().unsqueeze(0).to(target.device)
+                target = scaler(
+                    {"prediction": target.reshape(-1), "target_scale": params}
+                ).reshape(target.shape)
+            restored.append(target)
+        return restored
 
     def inverse_transform(
         self, data: torch.Tensor, X: pd.DataFrame = None
