@@ -416,7 +416,17 @@ class BaseForecaster(_BasePtObject_v2):
         self._is_fitted = True
         if save_ckpt and checkpoint_cb:
             best_model_path = Path(checkpoint_cb.best_model_path)
-            self._save_artifact(best_model_path.parent, best_model_path)
+            retained_paths: list[Path] = [best_model_path]
+            for extra in (
+                getattr(checkpoint_cb, "last_model_path", ""),
+                *getattr(checkpoint_cb, "best_k_models", {}).keys(),
+            ):
+                if extra:
+                    extra_path = Path(extra)
+                    if extra_path not in retained_paths:
+                        retained_paths.append(extra_path)
+            for ckpt in retained_paths:
+                self._save_artifact(ckpt.parent, ckpt)
             print(f"Artifacts saved in: {best_model_path.parent}")
             return best_model_path
         return None

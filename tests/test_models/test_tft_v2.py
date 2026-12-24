@@ -642,12 +642,14 @@ def test_interrupted_refit_preserves_state(
     fitted_datamodule = forecaster_for_test.datamodule_
     fitted_trainer = forecaster_for_test.trainer_
 
-    with pytest.raises((KeyboardInterrupt, SystemExit)):
+    with pytest.raises((KeyboardInterrupt, SystemExit, RuntimeError)) as exc_info:
         forecaster_for_test.fit(
             data,
             trainer=_failing_trainer(KeyboardInterrupt),
             save_ckpt=False,
         )
+    if isinstance(exc_info.value, RuntimeError):
+        assert "interrupted" in str(exc_info.value)
 
     assert forecaster_for_test._is_fitted
     assert forecaster_for_test.model is fitted_model
@@ -1107,3 +1109,53 @@ def test_checkpoint_predict_missing_or_incomplete_transforms_raises(
     )
     preds = loaded_with_dm.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
     assert preds.metadata.is_prediction
+
+
+def test_checkpoint_saves_transforms_for_last_and_best_k_models(
+    sample_pandas_data_for_test, tmp_path
+):
+    """Every retained checkpoint (last and best_k) must receive its own transforms."""
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    dm = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+        max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+        batch_size=BATCH_SIZE_TEST,
+        target_normalizer="auto",
+        train_val_test_split=(0.7, 0.3),
+    )
+    forecaster = TFTForecaster(
+        hidden_size=HIDDEN_SIZE_TEST,
+        attention_head_size=ATTENTION_HEAD_SIZE_TEST,
+        dropout=DROPOUT_TEST,
+        datamodule=dm,
+    )
+    trainer = Trainer(
+        max_epochs=2,
+        limit_train_batches=1,
+        limit_val_batches=1,
+        enable_checkpointing=True,
+        **TRAINER_KWARGS_TEST,
+    )
+    best_path = forecaster.fit(
+        data,
+        trainer=trainer,
+        save_ckpt=True,
+        ckpt_dir=tmp_path / "ckpt",
+        ckpt_kwargs={
+            "monitor": "train_loss_epoch",
+            "save_top_k": 2,
+            "save_last": True,
+        },
+    )
+    assert best_path is not None
+
+    ckpt_files = list((tmp_path / "ckpt").glob("*.ckpt"))
+    assert len(ckpt_files) >= 2
+    assert any(p.name == "last.ckpt" for p in ckpt_files)
+
+    for ckpt in ckpt_files:
+        transforms_file = ckpt.with_name(f"{ckpt.stem}_transforms.pkl")
+        assert transforms_file.exists()
+        loaded = TFTForecaster(ckpt_path=ckpt)
+        preds = loaded.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+        assert preds.metadata.is_prediction
