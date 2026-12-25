@@ -79,6 +79,8 @@ class MyModelForecaster(BaseForecaster):
         "info:name": "MyModel",
         # Approximate compute cost: 1 = lightweight, 3 = medium, 5 = very heavy.
         "info:compute": 2,
+        # Supported prediction types: "point", "quantile", and/or "distr".
+        "info:pred_type": ["point"],
         # Supported targets: "numeric" and/or "category" (list[str]).
         "info:y_type": ["numeric"],
         # TODO: Replace with contributor GitHub handles (list[str]).

@@ -56,6 +56,7 @@ when not overridden:
 | --- | --- |
 | `info:name` | Model name matching the neural-network class. |
 | `info:compute` | Approximate compute cost, from 1 (light) to 5 (heavy). |
+| `info:pred_type` | Supported prediction types: `point`, `quantile`, or `distr`. |
 | `info:y_type` | Supported target types: `numeric` or `category`. |
 | `authors` | Contributor GitHub handles. |
 | `python_dependencies` | Additional optional dependencies, or an empty list. |
@@ -65,10 +66,11 @@ when not overridden:
 | `capability:flexible_history_length` | Whether variable history lengths work. |
 | `capability:cold_start` | Whether predictions work without a long history. |
 
-**V2 testing note:** This template intentionally omits `info:pred_type`. In the legacy estimator test path, declaring
-prediction types can trigger loss-specific parameter generation through
-`get_base_test_params()`. This v2 template uses `get_test_train_params()`
-instead. Keep `info:y_type` to declare supported target types.
+**V2 testing note:** Declare the prediction types supported by the model.
+The model overview uses `info:pred_type` to describe forecasting capabilities.
+V2 forecasters provide explicit test configurations through
+`get_test_train_params()`, while legacy model packages may generate
+loss-specific configurations through `get_base_test_params()`.
 
 Only advertise capabilities implemented by the adapted model. In
 `get_test_train_params()`, keep the first dictionary empty to exercise defaults
