@@ -26,7 +26,10 @@ def _make_panel(n_series: int = 3, n_steps: int = 10) -> TimeSeries:
 
 @pytest.mark.xfail(
     strict=True,
-    reason="#2649: default (0.7, 0.15, 0.15) split yields empty val_indices on 3 series",
+    reason=(
+        "#2649: default (0.7, 0.15, 0.15) split yields empty val_indices "
+        "on 3 series"
+    ),
 )
 def test_default_split_has_no_empty_partition_on_small_panel():
     ts = _make_panel(n_series=3, n_steps=10)
@@ -60,7 +63,10 @@ def test_ensure_split_is_deterministic_without_global_seed():
 
 @pytest.mark.xfail(
     strict=True,
-    reason="#2649: empty windows raises IndexError on frames[0] in _inverse_transform_target",
+    reason=(
+        "#2649: empty windows raises IndexError on frames[0] in "
+        "_inverse_transform_target"
+    ),
 )
 def test_inverse_transform_target_empty_windows():
     ts = _make_panel(n_series=3, n_steps=10)
@@ -76,7 +82,10 @@ def test_inverse_transform_target_empty_windows():
 
 @pytest.mark.xfail(
     strict=True,
-    reason="#2649: setup('predict') without prior fit silently returns un-inverted tensor",
+    reason=(
+        "#2649: setup('predict') without prior fit silently returns "
+        "un-inverted tensor"
+    ),
 )
 def test_inverse_transform_target_unfitted_predict_warns_or_raises():
     ts = _make_panel(n_series=3, n_steps=10)
