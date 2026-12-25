@@ -1,4 +1,4 @@
-﻿"""Contract and invariant tests for v2 DataModules and ScalerAdapter (#2649)."""
+"""Contract and invariant tests for v2 DataModules and ScalerAdapter (#2649)."""
 
 import pandas as pd
 import pytest
@@ -27,8 +27,7 @@ def _make_panel(n_series: int = 3, n_steps: int = 10) -> TimeSeries:
 @pytest.mark.xfail(
     strict=True,
     reason=(
-        "#2649: default (0.7, 0.15, 0.15) split yields empty val_indices "
-        "on 3 series"
+        "#2649: default (0.7, 0.15, 0.15) split yields empty val_indices " "on 3 series"
     ),
 )
 def test_default_split_has_no_empty_partition_on_small_panel():
