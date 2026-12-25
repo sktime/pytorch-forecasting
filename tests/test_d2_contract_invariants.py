@@ -4,6 +4,8 @@ import pandas as pd
 import pytest
 import torch
 
+from pytorch_forecasting.data.encoders import TorchNormalizer
+
 from pytorch_forecasting.data.data_module._encoder_decoder_data_module import (
     EncoderDecoderTimeSeriesDataModule,
 )
@@ -89,7 +91,10 @@ def test_inverse_transform_target_empty_windows():
 def test_inverse_transform_target_unfitted_predict_warns_or_raises():
     ts = _make_panel(n_series=3, n_steps=10)
     dm = EncoderDecoderTimeSeriesDataModule(
-        time_series=ts, max_encoder_length=3, max_prediction_length=2
+        time_series=ts,
+        max_encoder_length=3,
+        max_prediction_length=2,
+        target_normalizer=TorchNormalizer(),
     )
     dm.setup("predict")
     y_dummy = torch.tensor([[1.0, 2.0]])
