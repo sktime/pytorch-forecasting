@@ -305,6 +305,11 @@ class MultiLoss(LightningMetric):
 
         super().__init__()
 
+        # Expose learnable losses to the optimizer without changing checkpoint
+        # keys for collections of parameter-free metrics.
+        if any(next(metric.parameters(), None) is not None for metric in self.metrics):
+            self.metrics = torch.nn.ModuleList(self.metrics)
+
     def __repr__(self):
         name = (
             f"{self.__class__.__name__}("
