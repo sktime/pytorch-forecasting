@@ -497,6 +497,15 @@ class InterpretableMultiHeadAttention(nn.Module):
     def __init__(self, n_head: int, d_model: int, dropout: float = 0.0, mask_bias=-1e9):
         super().__init__()
 
+        if n_head <= 0:
+            raise ValueError(f"n_head ({n_head}) must be positive.")
+        if d_model < n_head:
+            raise ValueError(
+                f"d_model ({d_model}) must be greater than or equal to "
+                f"n_head ({n_head}), otherwise the per-head dimension "
+                f"d_model // n_head ({d_model // n_head}) is 0."
+            )
+
         self.n_head = n_head
         self.d_model = d_model
         self.mask_bias = mask_bias
