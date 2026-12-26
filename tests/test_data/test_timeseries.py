@@ -466,6 +466,28 @@ def test_group_normalizer_target_scale_new_group(data_with_scaled_groups):
     _assert_target_scale_reverts_normalization(dataset)
 
 
+@pytest.mark.parametrize(
+    "normalizer", [GroupNormalizer(groups=["agency", "sku"]), TorchNormalizer()]
+)
+def test_load_without_normalizer_groups(data_with_scaled_groups, normalizer, tmp_path):
+    """Datasets saved before the group mapping was added must still yield samples."""
+    dataset = TimeSeriesDataSet(
+        data_with_scaled_groups,
+        time_idx="time_idx",
+        target="volume",
+        group_ids=["agency", "sku"],
+        max_encoder_length=5,
+        max_prediction_length=2,
+        time_varying_unknown_reals=["volume"],
+        categorical_encoders={"agency": NaNLabelEncoder(add_nan=True)},
+        target_normalizer=normalizer,
+    )
+    del dataset._normalizer_groups
+    path = tmp_path / "dataset.pt"
+    dataset.save(path)
+    _assert_target_scale_reverts_normalization(TimeSeriesDataSet.load(path))
+
+
 def test_timeseries_columns_naming(test_data):
     with pytest.raises(ValueError):
         TimeSeriesDataSet(

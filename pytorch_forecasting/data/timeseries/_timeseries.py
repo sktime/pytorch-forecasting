@@ -1074,6 +1074,18 @@ class TimeSeriesDataSet(Dataset):
         """
         obj = torch.load(fname, weights_only=weights_only)
         assert isinstance(obj, cls), f"Loaded file is not of class {cls}"
+        if not hasattr(obj, "_normalizer_groups"):
+            # Older datasets only stored the encoders. Map observed series IDs
+            # back to labels before applying the group column's own encoding.
+            obj._normalizer_groups = {}
+            for i, name in enumerate(obj.group_ids):
+                encoder = obj.get_transformer(name, group_id=True)
+                labels = {code: label for label, code in encoder.classes_.items()}
+                codes = obj.data["groups"][:, i].unique().tolist()
+                values = [labels[code] for code in codes]
+                if isinstance(obj.target_normalizer, GroupNormalizer | MultiNormalizer):
+                    values = obj.transform_values(name, values)
+                obj._normalizer_groups[name] = dict(zip(codes, values))
         return obj
 
     def _preprocess_data(self, data: pd.DataFrame) -> pd.DataFrame:
