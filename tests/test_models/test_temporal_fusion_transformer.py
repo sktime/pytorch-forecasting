@@ -27,6 +27,9 @@ from pytorch_forecasting.metrics import (
     TweedieLoss,
 )
 from pytorch_forecasting.models import TemporalFusionTransformer
+from pytorch_forecasting.models.temporal_fusion_transformer.sub_modules import (
+    InterpretableMultiHeadAttention,
+)
 from pytorch_forecasting.models.temporal_fusion_transformer.tuning import (
     optimize_hyperparameters,
 )
@@ -556,3 +559,64 @@ def test_correct_prediction_concatenation():
 
     # The predicted output and the target should have the same size.
     assert predictions.output.size() == predictions.y[0].size()
+
+
+@pytest.mark.parametrize(
+    ("n_head", "d_model"),
+    [(4, 1), (4, 3), (0, 4), (-1, 4), (1, 0)],
+)
+def test_interpretable_multi_head_attention_invalid_dims(n_head, d_model):
+    with pytest.raises(ValueError):
+        InterpretableMultiHeadAttention(n_head=n_head, d_model=d_model)
+
+
+@pytest.mark.parametrize(("n_head", "d_model"), [(1, 1), (4, 10)])
+def test_interpretable_multi_head_attention_valid_dims(n_head, d_model):
+    attn_layer = InterpretableMultiHeadAttention(n_head=n_head, d_model=d_model)
+    x = torch.randn(2, 5, d_model)
+    out, attn = attn_layer(x, x, x)
+    assert out.shape == (2, 5, d_model)
+    assert attn.shape == (2, 5, n_head, 5)
+    assert torch.isfinite(out).all()
+    assert torch.isfinite(attn).all()
+
+
+def test_tft_invalid_attention_head_size(dataloaders_with_covariates):
+    dataset = dataloaders_with_covariates["train"].dataset
+    with pytest.raises(ValueError, match="d_model"):
+        TemporalFusionTransformer.from_dataset(
+            dataset,
+            hidden_size=1,
+            attention_head_size=4,
+            hidden_continuous_size=1,
+        )
+
+
+@pytest.mark.skipif(
+    not torch.backends.mps.is_available(), reason="MPS accelerator not available"
+)
+def test_tft_mps_training(dataloaders_with_covariates):
+    dataset = dataloaders_with_covariates["train"].dataset
+    net = TemporalFusionTransformer.from_dataset(
+        dataset,
+        hidden_size=1,
+        attention_head_size=1,
+        hidden_continuous_size=1,
+        loss=QuantileLoss(),
+    )
+    trainer = pl.Trainer(
+        max_epochs=1,
+        accelerator="mps",
+        devices=1,
+        limit_train_batches=1,
+        limit_val_batches=1,
+        enable_checkpointing=False,
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(
+        net,
+        train_dataloaders=dataloaders_with_covariates["train"],
+        val_dataloaders=dataloaders_with_covariates["val"],
+    )
