@@ -7,6 +7,7 @@ from typing import Any
 import torch
 
 from pytorch_forecasting.models import BaseModel
+from pytorch_forecasting.utils import apply_to_list
 
 
 class Baseline(BaseModel):
@@ -82,4 +83,4 @@ class Baseline(BaseModel):
         return out.prediction
 
     def to_quantiles(self, out: dict[str, Any], use_metric: bool = True, **kwargs):
-        return out.prediction[..., None]
+        return apply_to_list(out.prediction, lambda prediction: prediction[..., None])
