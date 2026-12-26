@@ -53,3 +53,4 @@ Join the discussion and track our progress on GitHub:
     Registry <registry>
     Utils <utils>
     Tutorials <tutorials_v2>
+    FAQ <faq_v2>
