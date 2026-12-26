@@ -770,3 +770,56 @@ def test_pytorch_unwriteable_data():
         for warning in w:
             if to_catch in str(warning.message):
                 assert False, "Non-writable NumPy array passed to torch.as_tensor"
+
+
+@pytest.mark.parametrize("min_prediction_idx", [None, 20])
+@pytest.mark.parametrize("allow_missing_timesteps", [False, True])
+def test_randomize_length_keeps_window_consistent(
+    min_prediction_idx, allow_missing_timesteps
+):
+    """Randomized encoder lengths keep lengths, targets and time index aligned."""
+    time_idx = np.arange(30)
+    if allow_missing_timesteps:
+        time_idx = time_idx[time_idx != 15]
+    data = pd.DataFrame(
+        {
+            "time_idx": time_idx,
+            "group": "a",
+            # target encodes its own time index
+            "value": time_idx.astype(float) + 100.0,
+        }
+    )
+    torch.manual_seed(0)
+    dataset = TimeSeriesDataSet(
+        data,
+        time_idx="time_idx",
+        target="value",
+        group_ids=["group"],
+        max_encoder_length=10,
+        min_encoder_length=2,
+        max_prediction_length=5,
+        min_prediction_length=1,
+        min_prediction_idx=min_prediction_idx,
+        randomize_length=(1.0, 1.0),
+        allow_missing_timesteps=allow_missing_timesteps,
+        constant_fill_strategy={"value": 0.0} if allow_missing_timesteps else None,
+        time_varying_unknown_reals=["value"],
+        target_normalizer=None,
+    )
+    for _ in range(5):
+        for idx in range(len(dataset)):
+            x, (y, _) = dataset[idx]
+            encoder_length = x["encoder_length"]
+            decoder_length = x["decoder_length"]
+            assert len(y) == decoder_length
+            assert len(x["encoder_target"]) == encoder_length
+            assert len(x["x_cont"]) == encoder_length + decoder_length
+            # decoder starts at the time index after the encoder
+            decoder_time_start = int(x["encoder_time_idx_start"]) + encoder_length
+            expected_y = data.set_index("time_idx")["value"].reindex(
+                np.arange(decoder_time_start, decoder_time_start + decoder_length),
+                fill_value=0.0,
+            )
+            np.testing.assert_allclose(y.numpy(), expected_y.to_numpy())
+            if min_prediction_idx is not None:
+                assert decoder_time_start >= min_prediction_idx
