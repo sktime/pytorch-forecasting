@@ -8,18 +8,18 @@ from pytorch_forecasting.metrics import SMAPE
 from pytorch_forecasting.models.base._base_forecaster import BaseForecaster
 
 
-def _setup_pkg_and_data(
+def _setup_forecaster_and_data(
     estimator_cls: type[BaseForecaster],
     trainer_kwargs: dict[str, Any],
     tmp_path: str,
 ) -> tuple[BaseForecaster, dict[str, TimeSeries], dict[str, Any]]:
     """
-    Helper to initialize the Package, Datasets, and Configs.
+    Helper to initialize the Forecaster, Datasets, and Configs.
 
     Returns
     -------
-    pkg : BaseForecaster
-        The initialized model package.
+    forecaster : BaseForecaster
+        The initialized model forecaster.
     test_data : dict
         Dictionary containing 'train' and 'predict' TimeSeries datasets.
     datamodule_cfg : dict
@@ -53,10 +53,10 @@ def _setup_pkg_and_data(
 
     test_data = estimator_cls.get_test_dataset_from(**default_datamodule_cfg)
 
-    pkg = estimator_cls(
+    forecaster = estimator_cls(
         **model_cfg,
         trainer=Trainer(**trainer_cfg),
         datamodule=estimator_cls.get_datamodule_cls()(**default_datamodule_cfg),
     )
 
-    return pkg, test_data, default_datamodule_cfg
+    return forecaster, test_data, default_datamodule_cfg
