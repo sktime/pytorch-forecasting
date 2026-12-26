@@ -3,8 +3,6 @@ Implementations of flexible GRU and LSTM that can handle sequences of length 0.
 """
 
 from abc import ABC, abstractmethod
-from contextlib import nullcontext
-import sys
 from typing import Union
 
 import torch
@@ -12,19 +10,6 @@ from torch import nn
 from torch.nn.utils import rnn
 
 HiddenState = tuple[torch.Tensor, torch.Tensor] | torch.Tensor
-
-
-def _mkldnn_context(rnn_instance):
-    """Disable MKLDNN for the PyTorch 2.16 macOS no-grad LSTM regression."""
-    if (
-        isinstance(rnn_instance, nn.LSTM)
-        and sys.platform == "darwin"
-        and not torch.is_grad_enabled()
-    ):
-        version = torch.__version__.split("+", 1)[0].split(".")
-        if tuple(int(v) for v in version[:2]) >= (2, 16):
-            return torch.backends.mkldnn.flags(enabled=False)
-    return nullcontext()
 
 
 class RNN(ABC, nn.RNNBase):
@@ -133,8 +118,7 @@ class RNN(ABC, nn.RNNBase):
             assert (
                 lengths is None
             ), "cannot combine x of type PackedSequence with lengths argument"
-            with _mkldnn_context(self):
-                return super().forward(x, hx=hx)
+            return super().forward(x, hx=hx)
         else:
             min_length = lengths.min()
             max_length = lengths.max()
@@ -161,16 +145,15 @@ class RNN(ABC, nn.RNNBase):
                 return out, hidden_state
             else:
                 pack_lengths = lengths.where(lengths > 0, torch.ones_like(lengths))
-                with _mkldnn_context(self):
-                    packed_out, hidden_state = super().forward(
-                        rnn.pack_padded_sequence(
-                            x,
-                            pack_lengths.cpu(),
-                            enforce_sorted=enforce_sorted,
-                            batch_first=self.batch_first,
-                        ),
-                        hx=hx,
-                    )
+                packed_out, hidden_state = super().forward(
+                    rnn.pack_padded_sequence(
+                        x,
+                        pack_lengths.cpu(),
+                        enforce_sorted=enforce_sorted,
+                        batch_first=self.batch_first,
+                    ),
+                    hx=hx,
+                )
                 # replace hidden cell with initial input if encoder_length
                 # is zero to determine correct initial state
                 if min_length == 0:

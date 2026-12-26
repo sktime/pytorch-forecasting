@@ -1,4 +1,3 @@
-from contextlib import nullcontext
 import pickle
 import shutil
 
@@ -7,11 +6,9 @@ from lightning.pytorch.callbacks import EarlyStopping
 from lightning.pytorch.loggers import TensorBoardLogger
 import pytest
 from test_models.conftest import make_dataloaders
-import torch
 
 from pytorch_forecasting.data.encoders import GroupNormalizer
 from pytorch_forecasting.models import RecurrentNetwork
-from pytorch_forecasting.models.nn import rnn as rnn_module
 
 
 def _integration(
@@ -131,37 +128,6 @@ def _integration(
 )
 def test_integration(data_with_covariates, tmp_path, kwargs):
     _integration(data_with_covariates, tmp_path, **kwargs)
-
-
-def test_mkldnn_disabled_for_macos_no_grad(monkeypatch):
-    monkeypatch.setattr(rnn_module.sys, "platform", "darwin")
-    monkeypatch.setattr(rnn_module.torch, "__version__", "2.16.0")
-    monkeypatch.setattr(rnn_module.torch.backends.mkldnn, "enabled", True)
-    lstm = rnn_module.LSTM(8, 16)
-
-    with torch.no_grad():
-        with rnn_module._mkldnn_context(lstm):
-            assert not torch.backends.mkldnn.enabled
-
-    assert torch.backends.mkldnn.enabled
-
-
-def test_lstm_forward_uses_mkldnn_context(monkeypatch):
-    calls = []
-
-    def context(instance):
-        calls.append(instance)
-        return nullcontext()
-
-    monkeypatch.setattr(rnn_module, "_mkldnn_context", context)
-    lstm = rnn_module.LSTM(8, 16)
-    x = torch.randn(5, 1, 8)
-
-    with torch.no_grad():
-        lstm(x)
-        lstm(x, lengths=torch.tensor([5]))
-
-    assert calls == [lstm, lstm]
 
 
 @pytest.fixture(scope="session")
