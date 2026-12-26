@@ -467,14 +467,27 @@ def test_group_normalizer_target_scale_new_group(data_with_scaled_groups):
 
 
 @pytest.mark.parametrize(
-    "normalizer", [GroupNormalizer(groups=["agency", "sku"]), TorchNormalizer()]
+    "target, normalizer",
+    [
+        ("volume", GroupNormalizer(groups=["agency", "sku"])),
+        ("volume", TorchNormalizer()),
+        (
+            ["agency", "volume"],
+            MultiNormalizer([NaNLabelEncoder(), GroupNormalizer(groups=["agency"])]),
+        ),
+    ],
 )
-def test_load_without_normalizer_groups(data_with_scaled_groups, normalizer, tmp_path):
-    """Datasets saved before the group mapping was added must still yield samples."""
+def test_load_without_normalizer_groups(
+    data_with_scaled_groups, target, normalizer, tmp_path
+):
+    """Older datasets must yield the same target scales as fresh datasets."""
+    # Keep raw agency labels distinct from their integer codes, even as a target.
+    data = data_with_scaled_groups
+    data["agency"] = data["agency"].map({"A": 10, "B": 20, "C": 30})
     dataset = TimeSeriesDataSet(
-        data_with_scaled_groups,
+        data,
         time_idx="time_idx",
-        target="volume",
+        target=target,
         group_ids=["agency", "sku"],
         max_encoder_length=5,
         max_prediction_length=2,
@@ -482,10 +495,13 @@ def test_load_without_normalizer_groups(data_with_scaled_groups, normalizer, tmp
         categorical_encoders={"agency": NaNLabelEncoder(add_nan=True)},
         target_normalizer=normalizer,
     )
+    expected = [dataset[i][0]["target_scale"] for i in range(len(dataset))]
     del dataset._normalizer_groups
     path = tmp_path / "dataset.pt"
     dataset.save(path)
-    _assert_target_scale_reverts_normalization(TimeSeriesDataSet.load(path))
+    loaded = TimeSeriesDataSet.load(path)
+    for i, scale in enumerate(expected):
+        torch.testing.assert_close(loaded[i][0]["target_scale"], scale)
 
 
 def test_timeseries_columns_naming(test_data):

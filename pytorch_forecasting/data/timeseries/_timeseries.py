@@ -1083,7 +1083,12 @@ class TimeSeriesDataSet(Dataset):
                 labels = {code: label for label, code in encoder.classes_.items()}
                 codes = obj.data["groups"][:, i].unique().tolist()
                 values = [labels[code] for code in codes]
-                if isinstance(obj.target_normalizer, GroupNormalizer | MultiNormalizer):
+                # Preprocessing fits the normalizer before encoding targets.
+                if (
+                    isinstance(obj.target_normalizer, GroupNormalizer | MultiNormalizer)
+                    and name not in obj.target_names
+                    and name not in obj.lagged_targets
+                ):
                     values = obj.transform_values(name, values)
                 obj._normalizer_groups[name] = dict(zip(codes, values))
         return obj
