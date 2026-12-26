@@ -9,28 +9,30 @@ Data v2
 
 Loading and managing time series data for deep learning can be complex, especially when handling varying sequence lengths, multiple covariates, and categorical encodings.
 
-In API-v2, the data pipeline follows a strict two-layer architecture: the **D1 Layer (Dataset)** and the **D2 Layer (DataModule)** to maintain "separation of responsibilities".
+In API-v2, the data pipeline uses one shared container and one processing layer to maintain "separation of responsibilities".
 
-- **D1 Layer (Dataset)** ingests the raw data and turn it into ``torch`` tensors
-- **D2 Layer (DataModule)** performs the pre-processing and the data loading
+- :class:`~pytorch_forecasting.data.timeseries._timeseries_v2.TimeSeries` is the standardised data container: a data frame plus its schema.
+- A **DataModule** performs the preprocessing and the data loading.
 
 
-D1 Layer: Dataset
------------------
+TimeSeries: the data container
+------------------------------
 
-The D1 Layer is the foundational data ingestion layer. Its primary responsibilities are to accept raw tabular data (e.g., pandas DataFrames), convert the raw data into PyTorch tensors, and extract base-level metadata such as static variables and basic time series properties.
+``TimeSeries`` accepts raw tabular data (e.g., pandas DataFrames), describes the column roles such as ``time``, ``target``, ``group``, ``num``, ``cat``, ``known``, ``unknown``, and ``static``, and turns the data into ``torch`` tensors for the pipeline. It is the input to ``fit()`` and ``predict()`` and the output of ``predict()``.
 
-Unlike the v1 dataset, the D1 layer does not handle complex preprocessing or batching logic, keeping it lightweight and highly modular.
+String columns among the features, including ``cat`` and ``static`` ones, must be integer-encoded before constructing ``TimeSeries``: it converts features to tensors on access, so object columns fail. See the :doc:`migration guide <migration-v1-v2>` for an encoding example.
+
+Unlike the v1 dataset, ``TimeSeries`` does not handle preprocessing, splitting, or batching, keeping it lightweight and highly modular.
 
 .. autoclass:: pytorch_forecasting.data.timeseries._timeseries_v2.TimeSeries
    :noindex:
    :members: __init__
 
 
-D2 Layer: DataModule
---------------------
+DataModule
+----------
 
-The D2 Layer sits on top of D1 and is implemented as a PyTorch Lightning ``LightningDataModule``. This layer is responsible for the heavier lifting:
+The DataModule works on ``TimeSeries`` and is implemented as a PyTorch Lightning ``LightningDataModule``. This layer is responsible for the heavier lifting:
 
 * **Preprocessing:** Applying normalizers and encoders to the data.
 * **Batching:** Creating and managing the ``train_dataloader``, ``val_dataloader``, and ``test_dataloader``.

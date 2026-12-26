@@ -1,5 +1,5 @@
-Package (P) Layer v2
-=====================
+Forecaster (P) Layer v2
+========================
 
 .. warning::
     Please note that the v2 modules are currently in active-development and is in beta right now, so please use this API with caution.
@@ -7,87 +7,139 @@ Package (P) Layer v2
 
 .. currentmodule:: pytorch_forecasting
 
-The Package Layer is the defining feature of the V2 user experience. While the underlying D1, D2, and Model layers are strictly decoupled to maintain separation of concerns, the Package layer acts as the **Orchestrator**.
+The Forecaster is the high-level entry point of the v2 pipeline. It connects a
+Lightning ``DataModule``, a model, and a ``Trainer`` behind ``fit()`` and
+``predict()``. :class:`~pytorch_forecasting.data.timeseries._timeseries_v2.TimeSeries`
+is the data container in both directions: ``fit()`` and ``predict()`` take one,
+and ``predict()`` returns one.
 
-It wraps the PyTorch Lightning boilerplate and provides a streamlined, ``scikit-learn``-like interface. By passing standard Python dictionaries for configuration, the Package layer automatically handles the instantiation of the DataModule, extracts the necessary metadata, initializes the underlying forecasting model, and manages the training loop.
+Each supported model has its own Forecaster, such as ``TFTForecaster``,
+``DLinearForecaster``, or ``NHiTSForecaster``. The Forecaster exposes the model
+parameters directly, so there is no separate configuration dictionary to build.
 
-The Configuration Driven Workflow
----------------------------------
+What you configure
+------------------
 
-To use a V2 Package, you do not need to manually instantiate the DataModule or the Model. Instead, you provide three configuration dictionaries to the Package wrapper:
+* ``datamodule``: a DataModule without data. It carries the sequence lengths,
+  scalers, categorical encoders, batch size, and split proportions.
+* ``trainer``: the Lightning ``Trainer`` used for training and prediction.
+* Model parameters: the same arguments the underlying model takes, for example
+  ``loss``, ``logging_metrics``, ``hidden_size``, or ``dropout``.
+* ``ckpt_path``: optional. When given, the model is loaded from that checkpoint
+  at construction time.
 
-1. ``datamodule_cfg``: Parameters for the D2 layer (e.g., batch size, scalers, encoders, and maximum sequence lengths).
-2. ``model_cfg``: Parameters for the core neural network (e.g., hidden sizes, dropout, loss metrics, and optimizers).
-3. ``trainer_cfg``: Parameters for the PyTorch Lightning ``Trainer`` (e.g., max epochs, accelerator type, and logging configurations).
+The lifecycle
+-------------
 
-`sklearn` like Methods
------------------------
+``fit(data, save_ckpt=True, ckpt_dir="checkpoints", ...)`` attaches ``data`` to
+the DataModule, builds the model from ``datamodule.metadata``, trains it, and
+keeps the fitted preprocessing for prediction. With ``save_ckpt=True`` it saves
+the best checkpoint plus the model and DataModule configurations and the
+metadata, and returns the checkpoint path.
 
-The Package layer exposes two primary methods for interacting with the model lifecycle:
+``predict(data, mode="prediction", return_info=None, ...)`` applies the
+transforms fitted during ``fit`` and runs inference. For ``mode="prediction"``
+and ``mode="quantiles"`` it returns a ``TimeSeries`` with one row per forecast
+step. The frame holds ``_series``, ``_time_idx``, and one column per output:
+``mode="prediction"`` names them after the targets, while ``mode="quantiles"``
+names them ``y0``, ``y1``, and so on, whatever the target is called. Extra
+outputs requested through ``return_info`` go to the ``info`` dict, except
+``"y"``, which adds one ``<target>_actual`` column per target. For
+``mode="raw"`` it returns the model's dictionary. With a fitted global target
+normalizer, values are in normalizer space. With ``EncoderNormalizer``, encoder
+history is normalized but decoder targets remain in original units, so
+``return_info=["y"]`` may return original-unit values rather than
+normalizer-space values; do not inverse-transform those values.
 
-* ``fit()``: Initiates the training process. You can pass a raw D1 ``TimeSeries`` dataset (which the package will internally wrap in a D2 DataModule) or a pre-configured D2 ``LightningDataModule``.
-* ``predict()``: Generates forecasts. Similar to ``fit()``, this accepts a D1 dataset, a D2 DataModule, or even a standard PyTorch ``DataLoader``. It also accepts a ``return_info`` parameter to easily append identifying columns (like time indices and series IDs) alongside the predictions.
+The returned ``TimeSeries`` can be converted with ``to_pandas()`` for
+downstream work. It cannot be passed straight back to ``predict()``: its
+metadata is marked as a prediction and it carries no input features, which
+``predict()`` rejects.
 
-All package classes inherit from :py:class:`~pytorch_forecasting.base._base_pkg.Base_pkg`
-
-.. autoclass:: pytorch_forecasting.base._base_pkg.Base_pkg
-   :noindex:
-   :members: __init__
-
-
-Code Example
+Code example
 ------------
-
-Here is how the configuration dictionaries and lifecycle methods come together using the Temporal Fusion Transformer package (``TFT_pkg_v2``):
 
 .. code-block:: python
 
-    from pytorch_forecasting.models.temporal_fusion_transformer._tft_pkg_v2 import TFT_pkg_v2
+    from lightning.pytorch import Trainer
+    from pytorch_forecasting.data.data_module import (
+        EncoderDecoderTimeSeriesDataModule,
+    )
     from pytorch_forecasting.metrics import MAE, SMAPE
-    from pytorch_forecasting.data.encoders import NaNLabelEncoder, TorchNormalizer
-    from sklearn.preprocessing import StandardScaler
-
-    # Define Configurations
-    datamodule_cfg = dict(
-        max_encoder_length=30,
-        max_prediction_length=1,
-        batch_size=32,
+    from pytorch_forecasting.models.temporal_fusion_transformer import (
+        TFTForecaster,
     )
 
-    model_cfg = dict(
+    forecaster = TFTForecaster(
+        datamodule=EncoderDecoderTimeSeriesDataModule(
+            max_encoder_length=30,
+            max_prediction_length=6,
+            batch_size=64,
+        ),
+        trainer=Trainer(max_epochs=10, accelerator="auto"),
         loss=MAE(),
         logging_metrics=[MAE(), SMAPE()],
-        optimizer="adam",
-        optimizer_params={"lr": 1e-3},
-        hidden_size=64,
-        num_layers=2,
+        hidden_size=32,
+        attention_head_size=1,
+        dropout=0.1,
     )
 
-    trainer_cfg = dict(
-        max_epochs=5,
-        accelerator="auto",
-        devices=1,
+    ckpt_path = forecaster.fit(train_series)
+
+    predictions = forecaster.predict(
+        validation_series,
+        return_info=["y"],
     )
+    predictions.to_pandas()
 
-    # Initialize the Package
-    model_pkg = TFT_pkg_v2(
-        model_cfg=model_cfg,
-        trainer_cfg=trainer_cfg,
-        datamodule_cfg=datamodule_cfg,
+``train_series`` and ``validation_series`` are
+:class:`~pytorch_forecasting.data.timeseries._timeseries_v2.TimeSeries` objects.
+The returned ``predictions`` is a ``TimeSeries`` as well. Passing ``"y"`` in
+``return_info`` adds one ``<target>_actual`` column per target so that forecasts
+and observed values sit in the same frame.
+
+Loading a saved Forecaster
+--------------------------
+
+Point ``ckpt_path`` at a saved checkpoint to rebuild the model without fitting
+again:
+
+.. code-block:: python
+
+    fitted = forecaster.datamodule_  # kept from the training run
+    loaded = TFTForecaster(
+        ckpt_path=ckpt_path,
+        datamodule=fitted,
     )
+    predictions = loaded.predict(test_series)
 
-    # Train the model
-    # (Assuming `dataset` is a previously defined D1 TimeSeries object)
-    model_pkg.fit(dataset)
+The DataModule configuration and metadata are read from the files saved next to
+the checkpoint, but those files hold constructor arguments only: the fitted
+target normalizer and feature scalers are not among them. Pass the fitted
+DataModule from the training run, which ``fit()`` keeps in
+``forecaster.datamodule_``. The original data-less DataModule stays unfitted, so
+passing it leaves the inputs unscaled. A supplied DataModule takes precedence
+over the saved configuration.
 
-    # Generate predictions
-    preds = model_pkg.predict(dataset, return_info=["index", "x", "y"])
+Low-level alternative
+---------------------
 
+The Forecaster is optional. If you need control over the training loop, use the
+model layer directly: build the DataModule with data, pass its metadata to the
+model, and call ``Trainer.fit(model, datamodule=datamodule)`` yourself. The
+:doc:`migration guide <migration-v1-v2>` and the
+:doc:`v2 training vignette <tutorials/ptf_V2_example>` show both routes.
+
+All Forecasters inherit from :py:class:`~pytorch_forecasting.models.base._base_forecaster.BaseForecaster`:
+
+.. autoclass:: pytorch_forecasting.models.base._base_forecaster.BaseForecaster
+   :noindex:
+   :members: fit, predict
 
 API Reference
 -------------
 
-See the detailed API documentation for the available V2 Package classes below:
+See the detailed API documentation for the available V2 Forecaster classes below:
 
 .. currentmodule:: pytorch_forecasting
 
