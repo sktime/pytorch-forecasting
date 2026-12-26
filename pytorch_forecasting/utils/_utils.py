@@ -632,7 +632,8 @@ def masked_op(
     masked = tensor.masked_fill(~mask, 0.0)
     summed = masked.sum(dim=dim)
     if op == "mean":
-        return summed / mask.sum(dim=dim)  # Find the average
+        # Count the same broadcasted entries that masked_fill used for the sum.
+        return summed / mask.expand_as(masked).sum(dim=dim)
     elif op == "sum":
         return summed
     else:
