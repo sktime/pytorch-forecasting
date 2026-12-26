@@ -319,13 +319,11 @@ class DeepAR(AutoRegressiveBaseModelWithCovariates):
         DeepAR
             DeepAR network
         """  # noqa: E501
-        new_kwargs = {}
-        if dataset.multi_target:
-            new_kwargs.setdefault(
-                "loss",
-                MultiLoss([NormalDistributionLoss()] * len(dataset.target_names)),
+        new_kwargs = kwargs.copy()
+        if dataset.multi_target and "loss" not in new_kwargs:
+            new_kwargs["loss"] = MultiLoss(
+                [NormalDistributionLoss() for _ in dataset.target_names]
             )
-        new_kwargs.update(kwargs)
         assert (
             not isinstance(dataset.target_normalizer, NaNLabelEncoder)
             and (
