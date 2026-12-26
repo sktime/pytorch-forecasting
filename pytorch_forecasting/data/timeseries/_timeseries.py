@@ -1096,9 +1096,7 @@ class TimeSeriesDataSet(Dataset):
             assert name not in self._variable_groups, msg
 
             for lagged_name, lag in self._get_lagged_names(name).items():
-                data[lagged_name] = data.groupby(self.group_ids, observed=True)[
-                    name
-                ].shift(lag)
+                data[lagged_name] = self._lag_variable(data, name, lag)
 
         # encode group ids - this encoding
         for name, group_name in self._group_ids_mapping.items():
@@ -1315,11 +1313,87 @@ class TimeSeriesDataSet(Dataset):
         # shorten data by maximum of lagged sequences to avoid NA values -
         # shorten only after encoding
         if self.max_lag > 0:
-            # negative tail implementation as .groupby().tail(-self.max_lag)
-            # is not implemented in pandas
-            g = data.groupby(self._group_ids, observed=True)
-            data = g._selected_obj[g.cumcount() >= self.max_lag]
+            # remove the first ``max_lag`` time steps (not rows) of each series,
+            # as their lagged values point before the start of the series
+            time_first = data.groupby(self._group_ids, observed=True)[
+                "__time_idx__"
+            ].transform("min")
+            data = data[data["__time_idx__"] - time_first >= self.max_lag]
         return data
+
+    def _lag_variable(self, data: pd.DataFrame, name: str, lag: int) -> pd.Series:
+        """Lag a variable by ``lag`` time steps within each series.
+
+        The lag is taken along ``time_idx`` and not along rows. If the time step
+        ``lag`` steps earlier is missing (``allow_missing_timesteps=True``),
+        the value that filling in missing time steps in ``__getitem__`` gives is
+        used, i.e. the constant from ``constant_fill_strategy`` if one is set for
+        the variable and otherwise the last observed value (forward fill).
+
+        Parameters
+        ----------
+        data : pd.DataFrame
+            data sorted by group ids and time index
+        name : str
+            name of the variable to lag
+        lag : int
+            number of time steps to lag by
+
+        Returns
+        -------
+        pd.Series
+            lagged values aligned with ``data``,
+            NaN where the lag points before the start of the series
+        """
+        if not self.allow_missing_timesteps:
+            # no gaps, so shifting rows is the same as shifting time steps
+            return data.groupby(self.group_ids, observed=True)[name].shift(lag)
+
+        n_rows = len(data)
+        # merge on integer codes for the series and an int64 time index, so that
+        # any group id dtype (e.g. float) and nullable integer time indices work
+        # with ``merge_asof`` on all supported pandas versions
+        group = (
+            data.groupby(self.group_ids, observed=True, sort=False)
+            .ngroup()
+            .to_numpy(dtype=np.int64)
+        )
+        time = data[self.time_idx].to_numpy(dtype=np.int64)
+        left = pd.DataFrame(
+            {"__group__": group, "__time__": time, "__row__": np.arange(n_rows)}
+        )
+        right = pd.DataFrame(
+            {"__group__": group, "__time__": time + lag, "__matched_time__": time + lag}
+        )
+        # keep the dtype of the variable, e.g. categorical
+        right["__lagged__"] = data[name].reset_index(drop=True)
+        # rows with missing group ids (code -1) do not belong to a series
+        right = right[group >= 0]
+        merged = pd.merge_asof(
+            left.sort_values("__time__", kind="stable"),
+            right.sort_values("__time__", kind="stable"),
+            on="__time__",
+            by="__group__",
+            direction="backward",
+        ).sort_values("__row__")
+        lagged = merged["__lagged__"].set_axis(data.index).rename(name)
+
+        if name in self._constant_fill_strategy:
+            fill = self._constant_fill_strategy[name]
+            # time step ``lag`` steps earlier is missing but within the series
+            filled = (merged["__matched_time__"] != merged["__time__"]).to_numpy() & (
+                merged["__matched_time__"].notna().to_numpy()
+            )
+            if (
+                filled.any()
+                and isinstance(lagged.dtype, pd.CategoricalDtype)
+                and not pd.isna(fill)
+                and fill not in lagged.cat.categories
+            ):
+                # let the fill value reach the encoder, as for unlagged variables
+                lagged = lagged.cat.add_categories([fill])
+            lagged = lagged.mask(filled, fill)
+        return lagged
 
     def get_transformer(
         self, name: str, group_id: bool = False

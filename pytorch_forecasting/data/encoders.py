@@ -397,13 +397,13 @@ class NaNLabelEncoder(
         """
         if self.add_nan:
             if self.warn:
-                cond = np.array([item not in self.classes_ for item in y])
-                if cond.any():
+                unknown = [item for item in y if item not in self.classes_]
+                if len(unknown) > 0:
+                    # count in a 1-D object series, so that tuples stay one class
+                    # and a mix of strings and NaN does not need to be sorted
+                    n_unknown = pd.Series(unknown, dtype=object).nunique(dropna=False)
                     warnings.warn(
-                        (
-                            f"Found {np.unique(np.asarray(y)[cond]).size} "
-                            "unknown classes which were set to NaN"
-                        ),
+                        f"Found {n_unknown} unknown classes which were set to NaN",
                         UserWarning,
                     )
 
