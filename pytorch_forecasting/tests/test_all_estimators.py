@@ -114,6 +114,7 @@ class EstimatorFixtureGenerator(BaseFixtureGenerator):
     # which sequence the conditional fixtures are generated in
     fixture_sequence = [
         "object_pkg",
+        "object_forecaster",
         "object_class",
         "object_instance",
         "trainer_kwargs",
@@ -138,11 +139,14 @@ class EstimatorFixtureGenerator(BaseFixtureGenerator):
 
     @staticmethod
     def is_excluded(test_name, est, param_name=None):
-        """Shorthand to check whether test test_name is excluded for estimator est."""
-        if est.__name__.endswith(("_pkg", "Forecaster")):
-            excl_tag = est.get_class_tag("tests:skip_by_name", [])
+        """Check exclusions using a forecaster, falling back to the legacy package."""
+        if hasattr(est, "forecaster"):
+            object_forecaster = est.forecaster
+        elif est.__name__.endswith(("_pkg", "Forecaster")):
+            object_forecaster = est
         else:
-            excl_tag = est.pkg.get_class_tag("tests:skip_by_name", [])
+            object_forecaster = est.pkg
+        excl_tag = object_forecaster.get_class_tag("tests:skip_by_name", [])
         if excl_tag is None:
             excl_tag = []
         cond = test_name in excl_tag
@@ -214,12 +218,16 @@ class EstimatorFixtureGenerator(BaseFixtureGenerator):
     def _generate_trainer_kwargs(self, test_name, **kwargs):
         """Return kwargs for the trainer.
 
+        Uses ``object_forecaster`` when available and ``object_pkg`` for v1 callers.
+
         Fixtures parametrized
         ---------------------
         trainer_kwargs: dict
             ranges over all kwargs for the trainer
         """
-        if "object_pkg" in kwargs.keys():
+        if "object_forecaster" in kwargs.keys():
+            obj_meta = kwargs["object_forecaster"]
+        elif "object_pkg" in kwargs.keys():
             obj_meta = kwargs["object_pkg"]
         else:
             return []
