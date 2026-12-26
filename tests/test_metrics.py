@@ -16,6 +16,7 @@ from pytorch_forecasting.metrics import (
     BetaDistributionLoss,
     ImplicitQuantileNetworkDistributionLoss,
     LogNormalDistributionLoss,
+    MultiLoss,
     MultivariateNormalDistributionLoss,
     NegativeBinomialDistributionLoss,
     NormalDistributionLoss,
@@ -302,6 +303,39 @@ def test_MultivariateNormalDistributionLoss(center, transformation):
     assert torch.isclose(target.mean(), samples.mean(), atol=3.0, rtol=0.5)
     if center:  # if not centered, softplus distorts std too much for testing
         assert torch.isclose(target.std(), samples.std(), atol=0.1, rtol=0.7)
+
+
+def test_multiloss_loads_parameter_free_checkpoint():
+    """Legacy MultiLoss checkpoints omit buffers such as class weights."""
+    loss = MultiLoss([torch.nn.CrossEntropyLoss(weight=torch.ones(2)), MAE()])
+    loss.load_state_dict({}, strict=True)
+
+
+def test_multiloss_optimizes_each_quantile_network():
+    """One optimizer step should move the two forecasts toward opposite targets."""
+    losses = [
+        ImplicitQuantileNetworkDistributionLoss(input_size=2, hidden_size=4)
+        for _ in range(2)
+    ]
+    for loss in losses:
+        for param in loss.parameters():
+            torch.nn.init.zeros_(param)
+    combined = MultiLoss(losses)
+    hidden = torch.nn.Parameter(torch.zeros(1, 2, 2))
+    optimizer = torch.optim.SGD([hidden, *combined.parameters()], lr=0.1)
+    predictions = [
+        loss.rescale_parameters(hidden, torch.tensor([[0.0, 1.0]]), TorchNormalizer())
+        for loss in losses
+    ]
+    restored = combined.clone()
+    targets = [torch.ones(1, 2), -torch.ones(1, 2)]
+    combined(predictions, (targets, None)).backward()
+    optimizer.step()
+
+    restored.load_state_dict(combined.state_dict())
+    first, second = restored.to_quantiles(predictions, quantiles=[0.5])
+    assert (first > 0).all()
+    assert (second < 0).all()
 
 
 def test_ImplicitQuantileNetworkDistributionLoss():
