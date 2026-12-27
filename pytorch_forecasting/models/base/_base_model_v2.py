@@ -355,6 +355,18 @@ class BaseModel(LightningModule):
                 gradient_clip_algorithm=gradient_clip_algorithm,
             )
         elif self.gradient_clip_val is not None:
+            if self.gradient_clip_val > 0 and self._trainer is not None:
+                from lightning.pytorch.plugins.precision.deepspeed import (
+                    DeepSpeedPrecision,
+                )
+
+                if isinstance(self.trainer.precision_plugin, DeepSpeedPrecision):
+                    raise ValueError(
+                        "Model-level gradient_clip_val is not applied under "
+                        "DeepSpeed because DeepSpeed clips internally using "
+                        "Trainer(gradient_clip_val=...). Pass "
+                        f"Trainer(gradient_clip_val={self.gradient_clip_val}) instead."
+                    )
             self.clip_gradients(
                 optimizer,
                 gradient_clip_val=self.gradient_clip_val,
@@ -402,8 +414,10 @@ class BaseModel(LightningModule):
             self._validate_gradient_clip(val, algo)
             if "gradient_clip_val" in hparams:
                 self.gradient_clip_val = val
+                self.hparams["gradient_clip_val"] = val
             if "gradient_clip_algorithm" in hparams:
                 self.gradient_clip_algorithm = algo
+                self.hparams["gradient_clip_algorithm"] = algo
 
     def _get_optimizer(self) -> Optimizer:
         """

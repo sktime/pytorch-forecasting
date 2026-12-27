@@ -317,6 +317,31 @@ def test_trainer_zero_gradient_clip_overrides_model(tmp_path):
     assert calls == [(0, None)]
 
 
+def test_model_gradient_clip_rejected_under_deepspeed():
+    """Model-level positive gradient_clip_val fails loudly under DeepSpeed."""
+    from types import SimpleNamespace
+
+    from lightning.pytorch.plugins.precision.deepspeed import DeepSpeedPrecision
+
+    model = _make_model(gradient_clip_val=0.5, gradient_clip_algorithm="norm")
+    plugin = DeepSpeedPrecision.__new__(DeepSpeedPrecision)
+    fake_trainer = SimpleNamespace(
+        precision_plugin=plugin,
+        gradient_clip_val=None,
+        gradient_clip_algorithm=None,
+    )
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+
+    with patch.object(type(model), "trainer", new=property(lambda self: fake_trainer)):
+        model._trainer = fake_trainer
+        with pytest.raises(ValueError, match="DeepSpeed"):
+            model.configure_gradient_clipping(optimizer)
+
+        # gradient_clip_val=0 disables clipping, matching DeepSpeed's default.
+        model.gradient_clip_val = 0
+        model.configure_gradient_clipping(optimizer)
+
+
 def test_trainer_gradient_clip_algorithm_overrides_model_without_error(tmp_path):
     """Trainer(gradient_clip_algorithm=...) overrides model algo when val is None."""
     model = _make_model(
@@ -435,6 +460,8 @@ def test_dlinear_checkpoint_roundtrip_preserves_gradient_clip(tmp_path):
         )
     assert reloaded.gradient_clip_val == 0.4
     assert reloaded.gradient_clip_algorithm == "value"
+    assert reloaded.hparams["gradient_clip_val"] == 0.4
+    assert reloaded.hparams["gradient_clip_algorithm"] == "value"
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
