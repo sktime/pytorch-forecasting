@@ -330,6 +330,42 @@ def test_predict_dependency(
     )
 
 
+@pytest.mark.parametrize(
+    "variable,values", [("price", [0.0, 1.0]), ("series", ["a", "b"])]
+)
+def test_predict_dependency_normalized_prediction(variable, values):
+    data = pd.DataFrame(
+        [
+            dict(series=series, time_idx=t, price=float(t % 2), value=level + 10.0 * t)
+            for series, level in [("a", 0.0), ("b", 1000.0)]
+            for t in range(8)
+        ]
+    )
+    # several prediction windows per series
+    dataset = TimeSeriesDataSet(
+        data,
+        time_idx="time_idx",
+        target="value",
+        group_ids=["series"],
+        static_categoricals=["series"],
+        time_varying_known_reals=["price"],
+        time_varying_unknown_reals=["value"],
+        max_encoder_length=4,
+        max_prediction_length=2,
+    )
+
+    # Baseline ignores all covariates, so no probed value changes its prediction
+    dependency = Baseline().predict_dependency(
+        dataset,
+        variable=variable,
+        values=values,
+        trainer_kwargs=dict(accelerator="cpu", logger=False),
+    )
+
+    np.testing.assert_allclose(dependency["normalized_prediction"], 1.0)
+    assert dependency["id"].tolist() == [0, 0, 0, 1, 1, 1] * 2
+
+
 @pytest.mark.skipif(
     not _check_soft_dependencies("matplotlib", severity="none"),
     reason="skip test if required package matplotlib not installed",

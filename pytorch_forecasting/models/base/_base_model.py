@@ -1842,16 +1842,13 @@ class BaseModel(InitialParameterRepresenterMixIn, LightningModule, TupleOutputMi
                 .reset_index(drop=True)
                 .assign(prediction=results.flatten().cpu().numpy())
             )
+            # number series before `variable` potentially overwrites a group id
+            series_id = dependencies.groupby(data.group_ids, observed=True).ngroup()
             dependencies[variable] = values.repeat(len(data))
-            first_prediction = dependencies.groupby(
-                data.group_ids, observed=True
-            ).prediction.transform("first")
             dependencies["normalized_prediction"] = (
-                dependencies["prediction"] / first_prediction
+                (results / results[0]).flatten().cpu().numpy()
             )
-            dependencies["id"] = dependencies.groupby(
-                data.group_ids, observed=True
-            ).ngroup()
+            dependencies["id"] = series_id
             results = dependencies
 
         elif mode == "raw":
