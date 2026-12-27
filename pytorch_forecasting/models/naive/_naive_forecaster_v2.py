@@ -87,13 +87,7 @@ class NaiveForecaster(BaseForecaster):
 
     def _build_datamodule(self, data):
         dm = super()._build_datamodule(data)
-        normalizer = getattr(dm, "_target_normalizer", None)
-        if normalizer is not None and getattr(normalizer, "fit_per_sequence", False):
-            raise ValueError(
-                "NaiveForecaster does not support per-window target normalizers "
-                "(e.g. EncoderNormalizer) because v2 BaseModel does not invert "
-                "per-window scaling on predictions."
-            )
+        self.get_cls()._validate_datamodule_normalizer(dm)
         return dm
 
     @classmethod

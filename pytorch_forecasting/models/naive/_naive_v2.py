@@ -78,6 +78,22 @@ class Naive(BaseModel):
     def configure_optimizers(self):
         return None
 
+    @staticmethod
+    def _validate_datamodule_normalizer(datamodule: Any) -> None:
+        normalizer = getattr(datamodule, "_target_normalizer", None)
+        if normalizer is not None and getattr(normalizer, "fit_per_sequence", False):
+            raise ValueError(
+                "Naive does not support per-window target normalizers "
+                "(e.g. EncoderNormalizer) because v2 BaseModel does not invert "
+                "per-window scaling on predictions."
+            )
+
+    def setup(self, stage: str | None = None) -> None:
+        super().setup(stage)
+        trainer = getattr(self, "_trainer", None)
+        if trainer is not None:
+            self._validate_datamodule_normalizer(getattr(trainer, "datamodule", None))
+
     def forward(self, x: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """
         Forward pass repeating the last observed target value.

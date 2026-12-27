@@ -1,5 +1,6 @@
 """Basic test suite for Naive v2 model."""
 
+from lightning.pytorch import Trainer
 import numpy as np
 import pandas as pd
 import pytest
@@ -145,3 +146,60 @@ def test_encoder_normalizer_raises(basic_encoder_decoder_data_module):
     forecaster = NaiveForecaster(datamodule=dm)
     with pytest.raises(ValueError, match="per-window target normalizers"):
         forecaster.fit(basic_encoder_decoder_data_module.time_series, save_ckpt=False)
+
+
+def test_auto_normalizer_global_succeeds(basic_encoder_decoder_data_module):
+    """Verify target_normalizer='auto' works when resolved to a global normalizer."""
+    dm = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=8,
+        max_prediction_length=3,
+        target_normalizer="auto",
+    )
+    trainer = Trainer(
+        max_epochs=1,
+        accelerator="cpu",
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+    )
+    forecaster = NaiveForecaster(datamodule=dm, trainer=trainer)
+    forecaster.fit(basic_encoder_decoder_data_module.time_series, save_ckpt=False)
+    assert not forecaster.datamodule_._target_normalizer.fit_per_sequence
+
+
+def test_auto_normalizer_per_window_raises():
+    """Verify target_normalizer='auto' raises when resolved to EncoderNormalizer."""
+    np.random.seed(42)
+    series_len = 60
+    df = pd.DataFrame(
+        {
+            "time_idx": np.tile(np.arange(series_len, dtype=np.int64), 2),
+            "group_id": np.repeat(["group_0", "group_1"], series_len),
+            "value": np.random.rand(series_len * 2).astype(np.float32),
+        }
+    )
+    df["group_id"] = df["group_id"].astype("category")
+    ts = TimeSeries(
+        data=df,
+        time="time_idx",
+        target="value",
+        group=["group_id"],
+        num=["value"],
+        cat=[],
+    )
+
+    dm = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=25,
+        max_prediction_length=3,
+        target_normalizer="auto",
+    )
+    trainer = Trainer(
+        max_epochs=1,
+        accelerator="cpu",
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+    )
+    forecaster = NaiveForecaster(datamodule=dm, trainer=trainer)
+    with pytest.raises(ValueError, match="per-window target normalizers"):
+        forecaster.fit(ts, save_ckpt=False)
