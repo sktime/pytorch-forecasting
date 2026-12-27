@@ -174,11 +174,8 @@ class PatchTST_v2(BaseModel):
         batch_size = x.get("encoder_cont", torch.empty(1)).shape[0]
 
         # Combine endogenous and exogenous variables as continuous covariates
-        encoder_target = x.get(
-            "encoder_target",
-            torch.zeros(batch_size, self.context_length, 1, device=self.device),
-        )
-        # Handle the case where encoder_target might not have a feature dimension
+        encoder_target = x["target_past"]
+        # Handle the case where target_past might not have a feature dimension
         if encoder_target.dim() == 2:
             encoder_target = encoder_target.unsqueeze(-1)
 
