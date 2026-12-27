@@ -5,6 +5,7 @@
 ########################################################################################
 
 
+import math
 from typing import Any, Optional, Union
 from warnings import warn
 
@@ -46,6 +47,15 @@ class BaseModel(LightningModule):
         "cosine_annealing", "cosine_annealing_warm_restarts".
     lr_scheduler_params : Optional[Dict], optional
         Parameters for the learning rate scheduler.
+    gradient_clip_val : float | None, optional
+        Value at which to clip gradients before each optimizer step.
+        If ``None``, no model-level clipping is applied. When set to a
+        non-negative number, gradients are clipped using
+        ``gradient_clip_algorithm`` unless overridden by
+        ``Trainer(gradient_clip_val=...)``.
+    gradient_clip_algorithm : {"norm", "value"}, optional
+        Gradient clipping algorithm to use when ``gradient_clip_val`` is set.
+        Defaults to ``"norm"``.
     """
 
     _OPTIMIZER_REGISTRY = {
@@ -72,8 +82,12 @@ class BaseModel(LightningModule):
         optimizer_params: dict | None = None,
         lr_scheduler: str | None = None,
         lr_scheduler_params: dict | None = None,
+        gradient_clip_val: float | None = None,
+        gradient_clip_algorithm: str = "norm",
     ):
         super().__init__()
+
+        self._validate_gradient_clip(gradient_clip_val, gradient_clip_algorithm)
 
         # wrap bare nn losses; recurse into MultiLoss children via the converter
         self.loss = loss
@@ -86,6 +100,9 @@ class BaseModel(LightningModule):
         self.lr_scheduler_params = (
             lr_scheduler_params if lr_scheduler_params is not None else {}
         )
+        self.gradient_clip_val = gradient_clip_val
+        self.gradient_clip_algorithm = gradient_clip_algorithm
+        self.save_hyperparameters("gradient_clip_val", "gradient_clip_algorithm")
         self.model_name = self.__class__.__name__
 
         self._loss = coerce_to_pytorch_forecasting_metric(self.loss)
@@ -316,6 +333,77 @@ class BaseModel(LightningModule):
             else:
                 return {"optimizer": optimizer, "lr_scheduler": scheduler}
         return {"optimizer": optimizer}
+
+    def configure_gradient_clipping(
+        self,
+        optimizer: Optimizer,
+        gradient_clip_val: int | float | None = None,
+        gradient_clip_algorithm: str | None = None,
+    ) -> None:
+        """Clip gradients using Trainer config, falling back to model defaults.
+
+        If ``Trainer(gradient_clip_val=...)`` is passed, it takes precedence so
+        gradients are clipped only once. Otherwise, the model's
+        ``gradient_clip_val`` is used when set, with any explicit
+        ``Trainer(gradient_clip_algorithm=...)`` taking precedence over the
+        model's ``gradient_clip_algorithm``.
+        """
+        if gradient_clip_val is not None:
+            self.clip_gradients(
+                optimizer,
+                gradient_clip_val=gradient_clip_val,
+                gradient_clip_algorithm=gradient_clip_algorithm,
+            )
+        elif self.gradient_clip_val is not None:
+            self.clip_gradients(
+                optimizer,
+                gradient_clip_val=self.gradient_clip_val,
+                gradient_clip_algorithm=(
+                    gradient_clip_algorithm or self.gradient_clip_algorithm
+                ),
+            )
+
+    def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        """Persist model-owned gradient clipping config in checkpoints."""
+        super().on_save_checkpoint(checkpoint)
+        hparams = checkpoint.setdefault(self.CHECKPOINT_HYPER_PARAMS_KEY, {})
+        if isinstance(hparams, dict):
+            hparams["gradient_clip_val"] = self.gradient_clip_val
+            hparams["gradient_clip_algorithm"] = self.gradient_clip_algorithm
+
+    @staticmethod
+    def _validate_gradient_clip(
+        gradient_clip_val: float | None,
+        gradient_clip_algorithm: str,
+    ) -> None:
+        if gradient_clip_algorithm not in ("norm", "value"):
+            raise ValueError(
+                "gradient_clip_algorithm must be 'norm' or 'value', "
+                f"got {gradient_clip_algorithm!r}."
+            )
+        if gradient_clip_val is not None and (
+            isinstance(gradient_clip_val, bool)
+            or not isinstance(gradient_clip_val, (int, float))
+            or not math.isfinite(gradient_clip_val)
+            or gradient_clip_val < 0
+        ):
+            raise ValueError(
+                "gradient_clip_val must be a finite non-negative number or None, "
+                f"got {gradient_clip_val!r}."
+            )
+
+    def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        """Restore gradient clipping config for subclasses that drop ``**kwargs``."""
+        super().on_load_checkpoint(checkpoint)
+        hparams = checkpoint.get(self.CHECKPOINT_HYPER_PARAMS_KEY, {})
+        if isinstance(hparams, dict):
+            val = hparams.get("gradient_clip_val", self.gradient_clip_val)
+            algo = hparams.get("gradient_clip_algorithm", self.gradient_clip_algorithm)
+            self._validate_gradient_clip(val, algo)
+            if "gradient_clip_val" in hparams:
+                self.gradient_clip_val = val
+            if "gradient_clip_algorithm" in hparams:
+                self.gradient_clip_algorithm = algo
 
     def _get_optimizer(self) -> Optimizer:
         """
