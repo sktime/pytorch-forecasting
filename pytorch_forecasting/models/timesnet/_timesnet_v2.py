@@ -69,7 +69,7 @@ class TimesNet(TslibBaseModel):
     """
 
     @classmethod
-    def _pkg(cls):
+    def _forecaster(cls):
         """Package containing the model."""
         from pytorch_forecasting.models.timesnet._timesnet_forecaster_v2 import (
             TimesNetForecaster,
@@ -117,6 +117,16 @@ class TimesNet(TslibBaseModel):
 
     def _init_network(self):
         """Initialize the TimesNet network components."""
+        if self.d_model <= 0 or self.d_model % 2 != 0:
+            raise ValueError(
+                f"d_model must be a positive even integer, got {self.d_model}."
+            )
+        if self.target_dim != 1:
+            raise ValueError(
+                "TimesNet currently only supports single-target forecasting "
+                f"(target_dim=1), got target_dim={self.target_dim}."
+            )
+
         self.enc_in = self.cont_dim + self.target_dim
         self.value_embedding = nn.Conv1d(
             self.enc_in,
@@ -128,6 +138,7 @@ class TimesNet(TslibBaseModel):
         )
         self.position_embedding = PositionalEmbedding(
             d_model=self.d_model,
+            max_len=max(5000, self.context_length),
             dropout=self.dropout,
             add_x=True,
         )
@@ -153,10 +164,6 @@ class TimesNet(TslibBaseModel):
         output_dim = self.target_dim
 
         if isinstance(self._loss, QuantileLoss):
-            if self.target_dim != 1:
-                raise ValueError(
-                    "quantile forecasting currently only supports a single target"
-                )
             self.n_quantiles = len(self._loss.quantiles)
             output_dim = self.n_quantiles
 

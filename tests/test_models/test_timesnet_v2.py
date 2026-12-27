@@ -68,7 +68,7 @@ def test_times_block_shape(seq_len):
     assert out.shape == (2, seq_len, 16)
 
 
-@pytest.mark.parametrize("cont_dim,target_dim", [(0, 1), (2, 1), (2, 3)])
+@pytest.mark.parametrize("cont_dim,target_dim", [(0, 1), (2, 1)])
 def test_timesnet_point_forward_shape(cont_dim, target_dim):
     metadata = _make_metadata(
         context_length=8,
@@ -116,11 +116,12 @@ def test_timesnet_quantile_forward_shape():
     assert out["prediction"].shape == (2, 3, len(loss.quantiles))
 
 
-def test_timesnet_quantile_multitarget_raises():
+@pytest.mark.parametrize("loss", [MAE(), QuantileLoss()])
+def test_timesnet_multitarget_raises(loss):
     metadata = _make_metadata(cont_dim=1, target_dim=2)
-    with pytest.raises(ValueError, match="single target"):
+    with pytest.raises(ValueError, match="single-target"):
         TimesNet(
-            loss=QuantileLoss(),
+            loss=loss,
             d_model=16,
             d_ff=16,
             e_layers=1,
@@ -128,6 +129,38 @@ def test_timesnet_quantile_multitarget_raises():
             num_kernels=2,
             metadata=metadata,
         )
+
+
+@pytest.mark.parametrize("d_model", [0, -2, 15])
+def test_timesnet_invalid_d_model_raises(d_model):
+    metadata = _make_metadata(cont_dim=1, target_dim=1)
+    with pytest.raises(ValueError, match="positive even integer"):
+        TimesNet(
+            loss=MAE(),
+            d_model=d_model,
+            d_ff=16,
+            e_layers=1,
+            top_k=2,
+            num_kernels=2,
+            metadata=metadata,
+        )
+
+
+def test_timesnet_long_context_positional_embedding():
+    metadata = _make_metadata(
+        context_length=5001, prediction_length=1, cont_dim=0, target_dim=1
+    )
+    model = TimesNet(
+        loss=MAE(),
+        d_model=4,
+        d_ff=4,
+        e_layers=1,
+        top_k=1,
+        num_kernels=1,
+        metadata=metadata,
+    )
+    out = model.position_embedding(torch.randn(1, 5001, 4))
+    assert out.shape == (1, 5001, 4)
 
 
 def test_timesnet_missing_target_raises():
