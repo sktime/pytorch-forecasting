@@ -37,7 +37,7 @@ class NaiveForecaster(BaseForecaster):
         "authors": ["Utkarshhs"],
         "info:y_type": ["numeric"],
         "capability:exogenous": False,
-        "capability:multivariate": True,
+        "capability:multivariate": False,
         "capability:pred_int": False,
         "capability:flexible_history_length": False,
         "capability:cold_start": False,
@@ -84,6 +84,17 @@ class NaiveForecaster(BaseForecaster):
             loss=MAE() if self.loss is None else self.loss,
             logging_metrics=self.logging_metrics,
         )
+
+    def _build_datamodule(self, data):
+        dm = super()._build_datamodule(data)
+        normalizer = getattr(dm, "_target_normalizer", None)
+        if normalizer is not None and getattr(normalizer, "fit_per_sequence", False):
+            raise ValueError(
+                "NaiveForecaster does not support per-window target normalizers "
+                "(e.g. EncoderNormalizer) because v2 BaseModel does not invert "
+                "per-window scaling on predictions."
+            )
+        return dm
 
     @classmethod
     def get_test_train_params(cls):

@@ -39,8 +39,8 @@ class Naive(BaseModel):
     """
 
     @classmethod
-    def _pkg(cls):
-        """Package containing the model."""
+    def _forecaster(cls):
+        """Forecaster containing the model."""
         from pytorch_forecasting.models.naive._naive_forecaster_v2 import (
             NaiveForecaster,
         )
@@ -68,6 +68,13 @@ class Naive(BaseModel):
         self.metadata = metadata
         self.prediction_length = metadata["max_prediction_length"]
 
+        self.target_dim = metadata.get("target", 1)
+        if self.target_dim != 1:
+            raise ValueError(
+                "Naive currently only supports single-target forecasting "
+                f"(target=1), got target={self.target_dim}."
+            )
+
     def configure_optimizers(self):
         return None
 
@@ -92,14 +99,16 @@ class Naive(BaseModel):
             raise ValueError("Input dictionary must contain non-empty 'target_past'.")
 
         target_past = x["target_past"]
-        if target_past.dim() == 2:  # (B, L) -> (B, L, 1)
+        if target_past.dim() == 2:
             target_past = target_past.unsqueeze(-1)
+        if target_past.shape[-1] != 1:
+            raise ValueError(
+                "Naive currently only supports single-target inputs "
+                f"(last dim 1), got shape {tuple(target_past.shape)}."
+            )
 
         last_value = target_past[:, -1:, :]
         prediction = last_value.repeat(1, self.prediction_length, 1)
-
-        if "target_scale" in x and hasattr(self, "transform_output"):
-            prediction = self.transform_output(prediction, x["target_scale"])
 
         return {"prediction": prediction}
 

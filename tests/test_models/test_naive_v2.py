@@ -7,8 +7,9 @@ import torch
 
 from pytorch_forecasting.data import TimeSeries
 from pytorch_forecasting.data.data_module import EncoderDecoderTimeSeriesDataModule
+from pytorch_forecasting.data.encoders import EncoderNormalizer
 from pytorch_forecasting.metrics import MAE, SMAPE
-from pytorch_forecasting.models.naive import Naive
+from pytorch_forecasting.models.naive import Naive, NaiveForecaster
 
 
 @pytest.fixture
@@ -123,11 +124,24 @@ def test_invalid_target_past_raises(model):
         model({"target_past": torch.empty(2, 0, 1)})  # Empty target_past
 
 
-def test_multivariate_last_value_repeat(model):
-    """Test that the model can handle multivariate data
-    and works with EncoderDecoderTimeSeriesDataModule."""
-    x = torch.randn(2, 8, 3)
-    pred = model({"target_past": x})["prediction"]
-    assert pred.shape == (2, model.prediction_length, 3)
-    expected = x[:, -1:, :].repeat(1, model.prediction_length, 1)
-    assert torch.allclose(pred, expected)
+def test_multivariate_raises(model, basic_encoder_decoder_data_module):
+    """Verify multi-target metadata and inputs raise ValueError."""
+    meta = dict(basic_encoder_decoder_data_module.metadata)
+    meta["target"] = 3
+    with pytest.raises(ValueError, match="single-target"):
+        Naive(loss=MAE(), metadata=meta)
+
+    with pytest.raises(ValueError, match="single-target"):
+        model({"target_past": torch.randn(2, 8, 3)})
+
+
+def test_encoder_normalizer_raises(basic_encoder_decoder_data_module):
+    """Verify per-window EncoderNormalizer is rejected cleanly on fit()."""
+    dm = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=6,
+        max_prediction_length=3,
+        target_normalizer=EncoderNormalizer(),
+    )
+    forecaster = NaiveForecaster(datamodule=dm)
+    with pytest.raises(ValueError, match="per-window target normalizers"):
+        forecaster.fit(basic_encoder_decoder_data_module.time_series, save_ckpt=False)
