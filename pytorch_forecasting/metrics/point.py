@@ -116,9 +116,19 @@ class MAE(MultiHorizonMetric):
 class CrossEntropy(MultiHorizonMetric):
     """
     Cross entropy loss for classification.
+
+    Note: ``loss()`` internally calls ``F.cross_entropy(..., reduction="none")``
+    to return unreduced per-element losses so that sample weights and masking
+    can be applied properly. The configured ``reduction`` (default ``"mean"``)
+    is then applied during the reduction step in ``MultiHorizonMetric.reduce_loss()``.
     """
 
     def loss(self, y_pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        """Compute unreduced element-wise cross entropy loss.
+
+        The metric's ``reduction`` attribute (default ``"mean"``) is applied
+        later by ``MultiHorizonMetric.reduce_loss()``.
+        """
         loss = F.cross_entropy(
             y_pred.view(-1, y_pred.size(-1)), target.view(-1), reduction="none"
         ).view(-1, target.size(-1))
