@@ -2044,16 +2044,11 @@ class TimeSeriesDataSet(Dataset):
             e.g., ``slice(-5, None)`` will overwrite
             the last 5 values. Defaults to "decoder".
         """
-        values = torch.tensor(
-            self.transform_values(
-                variable, np.asarray(values).reshape(-1), inverse=False
-            )
-        ).squeeze()
         msg = (
-            f"target has be one of 'all', 'decoder' or 'encoder' "
+            f"target has to be one of 'all', 'decoder' or 'encoder' or a slice "
             f"but got target={target} instead"
         )
-        assert target in ["all", "decoder", "encoder"], msg
+        assert isinstance(target, slice) or target in ["all", "decoder", "encoder"], msg
 
         if variable in self._static_categoricals or variable in self._static_reals:
             target = "all"
@@ -2069,6 +2064,12 @@ class TimeSeriesDataSet(Dataset):
             raise NotImplementedError(
                 "TorchNormalizer (e.g. GroupNormalizer) is not supported"
             )
+
+        values = torch.tensor(
+            self.transform_values(
+                variable, np.asarray(values).reshape(-1), inverse=False
+            )
+        ).squeeze()
 
         if self._overwrite_values is None:
             self._overwrite_values = {}
