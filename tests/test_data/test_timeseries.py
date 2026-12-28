@@ -340,6 +340,81 @@ def test_overwrite_values(test_dataset, value, variable, target):
     ).all(), "Target should be reset"
 
 
+def _make_overwrite_dataset(**kwargs):
+    """Create small dataset with a real and a categorical covariate."""
+    n_timesteps = 20
+    data = pd.DataFrame(
+        {
+            "time_idx": np.arange(n_timesteps),
+            "group": "a",
+            "target": np.arange(n_timesteps, dtype=float),
+            "price": np.arange(n_timesteps, dtype=float),
+            "color": ["blue", "red"] * (n_timesteps // 2),
+        }
+    )
+    return TimeSeriesDataSet(
+        data,
+        time_idx="time_idx",
+        target="target",
+        group_ids=["group"],
+        max_encoder_length=6,
+        max_prediction_length=3,
+        time_varying_known_reals=["price"],
+        time_varying_known_categoricals=["color"],
+        time_varying_unknown_reals=["target"],
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    "target",
+    [slice(-5, None), slice(0, 2), slice(None, None, 2), slice(None)],
+)
+@pytest.mark.parametrize("variable,value", [("price", 100.0), ("color", "red")])
+def test_overwrite_values_slice(variable, value, target):
+    """Test that only the positions selected by a slice are overwritten."""
+    dataset = _make_overwrite_dataset()
+    if variable in dataset.reals:
+        key, position = "x_cont", dataset.reals.index(variable)
+    else:
+        key, position = "x_cat", dataset.flat_categoricals.index(variable)
+    encoded_value = dataset.transform_values(variable, np.array([value]))[0]
+
+    expected = dataset[0][0][key].clone()
+    expected[target, position] = encoded_value
+
+    dataset.set_overwrite_values(value, variable=variable, target=target)
+    torch.testing.assert_close(dataset[0][0][key], expected)
+
+
+def test_overwrite_values_invalid_target():
+    """Test that an unknown target is rejected."""
+    dataset = _make_overwrite_dataset()
+    with pytest.raises(AssertionError, match="or a slice"):
+        dataset.set_overwrite_values(1.0, variable="price", target="unknown")
+
+
+@pytest.mark.parametrize("step", [-1, 0])
+def test_overwrite_values_non_positive_slice_step(step):
+    """Test that slices with unsupported step are rejected before being stored."""
+    dataset = _make_overwrite_dataset()
+    expected = dataset[0][0]["x_cont"].clone()
+    with pytest.raises(ValueError, match="positive step"):
+        dataset.set_overwrite_values(
+            1.0, variable="price", target=slice(None, None, step)
+        )
+    torch.testing.assert_close(dataset[0][0]["x_cont"], expected)
+
+
+def test_overwrite_values_group_normalizer_not_supported():
+    """Test that variables scaled by a GroupNormalizer raise an informative error."""
+    dataset = _make_overwrite_dataset(
+        scalers={"price": GroupNormalizer(groups=["group"])}
+    )
+    with pytest.raises(NotImplementedError, match="GroupNormalizer"):
+        dataset.set_overwrite_values(1.0, variable="price", target="all")
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [
