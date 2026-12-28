@@ -110,3 +110,8 @@ def test_check_fractions_accepts_valid(value):
 def test_check_fractions_rejects_invalid(value, exc_type):
     with pytest.raises(exc_type, match="train_val_test_split"):
         _check_fractions(value, "train_val_test_split")
+
+
+def test_check_fractions_sum_error_includes_total():
+    with pytest.raises(ValueError, match="summing to 1.1"):
+        _check_fractions((0.5, 0.4, 0.2), "train_val_test_split")

@@ -121,8 +121,13 @@ def _check_fractions(value, name, lengths=(2, 3)):
         raise ValueError(
             f"`{name}` must have a train fraction greater than 0, got {value!r}."
         )
-    if any(fraction > 1 + 1e-6 for fraction in value) or sum(value) > 1 + 1e-6:
+    if any(fraction > 1 + 1e-6 for fraction in value):
         raise ValueError(f"`{name}` must sum to at most 1, got {value!r}.")
+    total = sum(value)
+    if total > 1 + 1e-6:
+        raise ValueError(
+            f"`{name}` must sum to at most 1, got {value!r} summing to {total}."
+        )
 
 
 def _check_column_names(named, allowed, allowed_label="columns of `data`", hint=""):
