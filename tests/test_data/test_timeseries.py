@@ -770,3 +770,51 @@ def test_pytorch_unwriteable_data():
         for warning in w:
             if to_catch in str(warning.message):
                 assert False, "Non-writable NumPy array passed to torch.as_tensor"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        dict(target_normalizer=GroupNormalizer(groups=["shop"])),
+        dict(
+            target_normalizer=GroupNormalizer(
+                groups=["shop"], transformation="softplus"
+            )
+        ),
+        dict(scalers={"price": GroupNormalizer(groups=["shop"])}),
+        dict(scalers={"price": EncoderNormalizer()}),
+    ],
+)
+def test_constant_fill_is_scaled_like_data(kwargs):
+    # shops with different levels, the third day is missing for both
+    data = pd.DataFrame(
+        dict(
+            shop=["A"] * 4 + ["B"] * 4,
+            day=[0, 1, 3, 4] * 2,
+            demand=[7.0, 9.0, 11.0, 13.0, 97.0, 99.0, 101.0, 103.0],
+            price=[2.0, 3.0, 4.0, 5.0, 20.0, 30.0, 40.0, 50.0],
+        )
+    )
+    missing = pd.DataFrame(dict(shop=["A", "B"], day=2, demand=0.0, price=1.0))
+    dataset = TimeSeriesDataSet(
+        data,
+        time_idx="day",
+        target="demand",
+        group_ids=["shop"],
+        max_encoder_length=4,
+        max_prediction_length=1,
+        time_varying_unknown_reals=["demand", "price"],
+        allow_missing_timesteps=True,
+        constant_fill_strategy={"demand": 0.0, "price": 1.0},
+        **kwargs,
+    )
+    # same scalers, but the filled values are part of the data
+    complete = TimeSeriesDataSet.from_dataset(
+        dataset, pd.concat([data, missing], ignore_index=True)
+    )
+
+    x, _ = next(iter(dataset.to_dataloader(train=False, batch_size=2)))
+    expected, _ = next(iter(complete.to_dataloader(train=False, batch_size=2)))
+    torch.testing.assert_close(x["encoder_target"], expected["encoder_target"])
+    torch.testing.assert_close(x["encoder_cont"], expected["encoder_cont"])
