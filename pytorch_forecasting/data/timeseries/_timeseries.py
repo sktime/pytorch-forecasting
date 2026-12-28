@@ -2042,13 +2042,16 @@ class TimeSeriesDataSet(Dataset):
             positions to overwrite. One of "decoder", "encoder" or "all" or
             a slice object which is directly used to overwrite indices,
             e.g., ``slice(-5, None)`` will overwrite
-            the last 5 values. Defaults to "decoder".
+            the last 5 values. The step of the slice must be positive.
+            Defaults to "decoder".
         """
         msg = (
             f"target has to be one of 'all', 'decoder' or 'encoder' or a slice "
             f"but got target={target} instead"
         )
         assert isinstance(target, slice) or target in ["all", "decoder", "encoder"], msg
+        if isinstance(target, slice) and target.step is not None and target.step < 1:
+            raise ValueError(f"slice target must have a positive step, got {target}")
 
         if variable in self._static_categoricals or variable in self._static_reals:
             target = "all"

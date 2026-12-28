@@ -394,6 +394,18 @@ def test_overwrite_values_invalid_target():
         dataset.set_overwrite_values(1.0, variable="price", target="unknown")
 
 
+@pytest.mark.parametrize("step", [-1, 0])
+def test_overwrite_values_non_positive_slice_step(step):
+    """Test that slices with unsupported step are rejected before being stored."""
+    dataset = _make_overwrite_dataset()
+    expected = dataset[0][0]["x_cont"].clone()
+    with pytest.raises(ValueError, match="positive step"):
+        dataset.set_overwrite_values(
+            1.0, variable="price", target=slice(None, None, step)
+        )
+    torch.testing.assert_close(dataset[0][0]["x_cont"], expected)
+
+
 def test_overwrite_values_group_normalizer_not_supported():
     """Test that variables scaled by a GroupNormalizer raise an informative error."""
     dataset = _make_overwrite_dataset(
