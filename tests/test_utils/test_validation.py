@@ -94,6 +94,7 @@ def test_check_fractions_accepts_valid(value):
         ((0.0, 0.0, 0.0), ValueError),
         ((float("nan"), 0.1, 0.1), ValueError),
         ((float("inf"), 0.0), ValueError),
+        ((10**400, 0.0), ValueError),
         ((-0.1, 0.6, 0.5), ValueError),
         ((0.5, 0.4, 0.2), ValueError),
         ((), ValueError),

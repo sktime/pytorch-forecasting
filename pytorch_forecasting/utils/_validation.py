@@ -100,14 +100,19 @@ def _check_fractions(value, name, lengths=(2, 3)):
         raise TypeError(
             f"`{name}` must be a sequence of fractions, got {type(value).__name__}."
         )
+    if len(value) not in lengths:
+        wanted = " or ".join(str(length) for length in lengths)
+        raise ValueError(
+            f"`{name}` must be {wanted} non-negative fractions, got {value!r}."
+        )
     for fraction in value:
         if isinstance(fraction, bool) or not isinstance(fraction, numbers.Real):
             raise TypeError(
                 f"`{name}` entries must be real numbers, got {type(fraction).__name__}."
             )
-        if not math.isfinite(fraction):
+        if not isinstance(fraction, numbers.Integral) and not math.isfinite(fraction):
             raise ValueError(f"`{name}` entries must be finite numbers, got {value!r}.")
-    if len(value) not in lengths or any(fraction < 0 for fraction in value):
+    if any(fraction < 0 for fraction in value):
         wanted = " or ".join(str(length) for length in lengths)
         raise ValueError(
             f"`{name}` must be {wanted} non-negative fractions, got {value!r}."
@@ -116,11 +121,8 @@ def _check_fractions(value, name, lengths=(2, 3)):
         raise ValueError(
             f"`{name}` must have a train fraction greater than 0, got {value!r}."
         )
-    if sum(value) > 1 + 1e-6:
-        raise ValueError(
-            f"`{name}` must sum to at most 1, got {value!r} "
-            f"summing to {sum(value)}."
-        )
+    if any(fraction > 1 + 1e-6 for fraction in value) or sum(value) > 1 + 1e-6:
+        raise ValueError(f"`{name}` must sum to at most 1, got {value!r}.")
 
 
 def _check_column_names(named, allowed, allowed_label="columns of `data`", hint=""):
