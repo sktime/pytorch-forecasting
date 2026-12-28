@@ -772,6 +772,33 @@ def test_pytorch_unwriteable_data():
                 assert False, "Non-writable NumPy array passed to torch.as_tensor"
 
 
+def test_transform_values_with_scaler_that_returns_dataframe():
+    """Scalers can return a DataFrame, for a series and for an array of values."""
+    data = pd.DataFrame(
+        {
+            "time_idx": np.arange(30),
+            "group": "a",
+            "value": np.arange(30.0),
+            "feature": np.arange(30.0) ** 2,
+        }
+    )
+    dataset = TimeSeriesDataSet(
+        data,
+        time_idx="time_idx",
+        target="value",
+        group_ids=["group"],
+        max_encoder_length=5,
+        max_prediction_length=2,
+        time_varying_unknown_reals=["value", "feature"],
+        scalers={"feature": StandardScaler().set_output(transform="pandas")},
+    )
+    feature = data["feature"]
+    expected = (feature - feature.mean()) / feature.std(ddof=0)
+    for values in [feature, feature.to_numpy()]:
+        transformed = dataset.transform_values("feature", values)
+        np.testing.assert_allclose(transformed, expected)
+
+
 @pytest.mark.parametrize("feature_scaler", ["default", "unfitted", "prefitted"])
 def test_no_feature_names_warning_with_encoder_normalizer_target_scales(
     feature_scaler,

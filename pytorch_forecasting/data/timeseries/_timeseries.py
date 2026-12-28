@@ -1435,7 +1435,11 @@ class TimeSeriesDataSet(Dataset):
                     values = values.reshape(-1, 1)
                     if feature_names is not None:
                         values = pd.DataFrame(np.asarray(values), columns=feature_names)
-                    return transform(values, **kwargs).reshape(-1)
+                    transformed = transform(values, **kwargs)
+                    if isinstance(transformed, pd.DataFrame):
+                        # e.g. sklearn's ``set_output(transform="pandas")``
+                        transformed = transformed.to_numpy()
+                    return transformed.reshape(-1)
         else:
             return values
 
