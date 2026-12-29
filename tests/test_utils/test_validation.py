@@ -1,5 +1,7 @@
 """Unit tests for V2 validation helpers."""
 
+from fractions import Fraction
+
 import numpy as np
 import pytest
 
@@ -97,6 +99,7 @@ def test_check_fractions_accepts_valid(value):
         ((float("nan"), 0.1, 0.1), ValueError),
         ((float("inf"), 0.0), ValueError),
         ((10**400, 0.0), ValueError),
+        ((Fraction(10**400, 1), 0.0), ValueError),
         ((-0.1, 0.6, 0.5), ValueError),
         ((0.5, 0.4, 0.2), ValueError),
         ((), ValueError),
