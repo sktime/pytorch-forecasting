@@ -32,7 +32,7 @@ def get_test_class_registry():
 
 
 def get_test_classes_for_obj(obj):
-    """Get all test classes relevant for an object or estimator.
+    """Get relevant test classes, unwrapping a forecaster or legacy package.
 
     Parameters
     ----------
@@ -46,7 +46,9 @@ def get_test_classes_for_obj(obj):
         these are references to the actual classes, not strings
         if obj was not a descendant of BaseObject or BaseEstimator, returns empty list
     """
-    if hasattr(obj, "pkg"):
+    if hasattr(obj, "forecaster"):
+        obj = obj.forecaster
+    elif hasattr(obj, "pkg"):
         obj = obj.pkg
 
     testclass_dict = get_test_class_registry()

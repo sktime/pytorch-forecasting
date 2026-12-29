@@ -64,11 +64,13 @@ class DLinear(TslibBaseModel):
     """
 
     @classmethod
-    def _pkg(cls):
-        """Package containing the model."""
-        from pytorch_forecasting.models.dlinear._dlinear_pkg_v2 import DLinear_pkg_v2
+    def _forecaster(cls):
+        """Forecaster containing the model."""
+        from pytorch_forecasting.models.dlinear._dlinear_forecaster_v2 import (
+            DLinearForecaster,
+        )
 
-        return DLinear_pkg_v2
+        return DLinearForecaster
 
     def __init__(
         self,
@@ -124,8 +126,8 @@ class DLinear(TslibBaseModel):
 
         self.n_quantiles = None
 
-        if isinstance(self.loss, QuantileLoss):
-            self.n_quantiles = len(self.loss.quantiles)
+        if isinstance(self._loss, QuantileLoss):
+            self.n_quantiles = len(self._loss.quantiles)
 
         output_dim = self.prediction_length
 

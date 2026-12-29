@@ -2,14 +2,16 @@
 PyTorch Forecasting package for timeseries forecasting with PyTorch.
 """
 
-__version__ = "1.6.1"
+__version__ = "1.8.0"
 
 from pytorch_forecasting.data import (
     EncoderNormalizer,
     GroupNormalizer,
     MultiNormalizer,
     NaNLabelEncoder,
+    TimeSeries,
     TimeSeriesDataSet,
+    TimeSeriesMetadata,
 )
 from pytorch_forecasting.metrics import (
     MAE,
@@ -66,7 +68,9 @@ from pytorch_forecasting.utils import (
 from pytorch_forecasting.utils._maint._show_versions import show_versions
 
 __all__ = [
+    "TimeSeries",
     "TimeSeriesDataSet",
+    "TimeSeriesMetadata",
     "GroupNormalizer",
     "EncoderNormalizer",
     "NaNLabelEncoder",

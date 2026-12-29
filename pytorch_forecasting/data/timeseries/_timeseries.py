@@ -1049,17 +1049,30 @@ class TimeSeriesDataSet(Dataset):
         torch.save(self, fname)
 
     @classmethod
-    def load(cls: type[TimeSeriesDataType], fname: str) -> TimeSeriesDataType:
+    def load(
+        cls: type[TimeSeriesDataType], fname: str, weights_only: bool = False
+    ) -> TimeSeriesDataType:
         """
         Load dataset from disk
 
+        Warning:
+            Loading with ``weights_only=False`` uses pickle and can execute
+            arbitrary code. Only load trusted files produced by
+            :meth:`~TimeSeriesDataSet.save`.
+
         Args:
             fname (str): filename to load from
+            weights_only (bool): passed to ``torch.load``. Defaults to False
+                because a saved TimeSeriesDataSet is a pickled Python object,
+                which the restricted loader that is the default since torch 2.6
+                cannot unpickle. With True, the required classes must first be
+                registered with ``torch.serialization.add_safe_globals`` (recent
+                torch versions).
 
         Returns:
             TimeSeriesDataSet
         """
-        obj = torch.load(fname)
+        obj = torch.load(fname, weights_only=weights_only)
         assert isinstance(obj, cls), f"Loaded file is not of class {cls}"
         return obj
 
@@ -1934,8 +1947,8 @@ class TimeSeriesDataSet(Dataset):
             pd.DataFrame: index that can be understood in terms of original data
         """
         # get dataframe to filter
-        index_start = self.index["index_start"].to_numpy()
-        index_last = self.index["index_end"].to_numpy()
+        index_start = self.index["index_start"].to_numpy(copy=True)
+        index_last = self.index["index_end"].to_numpy(copy=True)
         index = (
             # get group ids in order of index
             pd.DataFrame(

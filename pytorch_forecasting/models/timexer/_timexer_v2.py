@@ -94,11 +94,13 @@ class TimeXer(TslibBaseModel):
     """  # noqa: E501
 
     @classmethod
-    def _pkg(cls):
-        """Package containing the model."""
-        from pytorch_forecasting.models.timexer._timexer_pkg_v2 import TimeXer_pkg_v2
+    def _forecaster(cls):
+        """Forecaster containing the model."""
+        from pytorch_forecasting.models.timexer._timexer_forecaster_v2 import (
+            TimeXerForecaster,
+        )
 
-        return TimeXer_pkg_v2
+        return TimeXerForecaster
 
     def __init__(
         self,
@@ -197,8 +199,8 @@ class TimeXer(TslibBaseModel):
 
         self.n_quantiles = None
 
-        if hasattr(self.loss, "quantiles") and self.loss.quantiles is not None:
-            self.n_quantiles = len(self.loss.quantiles)
+        if hasattr(self._loss, "quantiles") and self._loss.quantiles is not None:
+            self.n_quantiles = len(self._loss.quantiles)
 
         if self.hidden_size % self.n_heads != 0:
             raise ValueError(
@@ -265,10 +267,16 @@ class TimeXer(TslibBaseModel):
     def _forecast(self, x: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """
         Forward pass of the TimeXer model.
-        Args:
-            x (dict[str, torch.Tensor]): Input data.
-        Returns:
-            dict[str, torch.Tensor]: Model predictions.
+
+        Parameters
+        ----------
+        x : dict[str, torch.Tensor]
+            Input data.
+
+        Returns
+        -------
+        dict[str, torch.Tensor]
+            Model predictions.
         """
         batch_size = x["history_cont"].shape[0]
         history_cont = x["history_cont"]
@@ -307,10 +315,16 @@ class TimeXer(TslibBaseModel):
     def forward(self, x: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """
         Forward pass of the TimeXer model.
-        Args:
-            x (dict[str, torch.Tensor]): Input data.
-        Returns:
-            dict[str, torch.Tensor]: Model predictions.
+
+        Parameters
+        ----------
+        x : dict[str, torch.Tensor]
+            Input data.
+
+        Returns
+        -------
+        dict[str, torch.Tensor]
+            Model predictions.
         """
 
         out = self._forecast(x)

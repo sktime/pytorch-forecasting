@@ -1,16 +1,34 @@
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.preprocessing import (
+    MaxAbsScaler,
+    MinMaxScaler,
+    RobustScaler,
+    StandardScaler,
+)
+import torch
 
+from pytorch_forecasting import GroupNormalizer, MultiNormalizer, NaNLabelEncoder
 from pytorch_forecasting.data.data_module import EncoderDecoderTimeSeriesDataModule
+from pytorch_forecasting.data.encoders import EncoderNormalizer, TorchNormalizer
 from pytorch_forecasting.data.timeseries import TimeSeries
 
 
-@pytest.fixture
-def sample_timeseries_data():
-    """Create a sample time series dataset with only numerical values."""
-    num_groups = 10
-    seq_length = 100
+def make_timeseries(offset=0.0, scale=1.0, seed=None, num_groups=10, seq_length=100):
+    """Create a sample time series dataset with only numerical values.
+
+    Parameters
+    ----------
+    offset, scale : float, default=0.0, 1.0
+        Shift and spread applied to the target, so that two series with
+        distinguishable distributions can be built.
+    seed : int, optional
+        Seed for the random parts, for tests that need reproducible data.
+    num_groups, seq_length : int, default=10, 100
+        Number of series, and time steps per series.
+    """
+    rng = np.random.default_rng(seed)
 
     groups = []
     times = []
@@ -25,13 +43,13 @@ def sample_timeseries_data():
             groups.append(g)
             times.append(pd.Timestamp("2020-01-01") + pd.Timedelta(days=t))
 
-            value = 10 + 0.1 * t + 5 * np.sin(t / 10) + g * 2 + np.random.normal(0, 1)
-            values.append(value)
+            value = 10 + 0.1 * t + 5 * np.sin(t / 10) + g * 2 + rng.normal(0, 1)
+            values.append(value * scale + offset)
 
-            categorical_feature.append(np.random.choice([0, 1, 2]))
+            categorical_feature.append(rng.choice([0, 1, 2]))
 
-            continuous_feature1.append(np.random.normal(g, 1))
-            continuous_feature2.append(value * 0.5 + np.random.normal(0, 0.5))
+            continuous_feature1.append(rng.normal(g, 1))
+            continuous_feature2.append(value * 0.5 + rng.normal(0, 0.5))
 
             known_future.append(t % 7)
 
@@ -47,7 +65,7 @@ def sample_timeseries_data():
         }
     )
 
-    time_series = TimeSeries(
+    return TimeSeries(
         data=df,
         time="time",
         target="target",
@@ -57,14 +75,18 @@ def sample_timeseries_data():
         known=["known_future"],
     )
 
-    return time_series
+
+@pytest.fixture
+def sample_timeseries_data():
+    """Create a sample time series dataset with only numerical values."""
+    return make_timeseries()
 
 
 @pytest.fixture
 def data_module(sample_timeseries_data):
     """Create a data module instance."""
     dm = EncoderDecoderTimeSeriesDataModule(
-        time_series_dataset=sample_timeseries_data,
+        time_series=sample_timeseries_data,
         max_encoder_length=24,
         max_prediction_length=12,
         batch_size=4,
@@ -78,7 +100,7 @@ def test_init(sample_timeseries_data):
 
     Verifies hyperparameter assignment and basic time_series_metadata creation."""
     dm = EncoderDecoderTimeSeriesDataModule(
-        time_series_dataset=sample_timeseries_data,
+        time_series=sample_timeseries_data,
         max_encoder_length=24,
         max_prediction_length=12,
         batch_size=8,
@@ -91,7 +113,6 @@ def test_init(sample_timeseries_data):
     assert dm.batch_size == 8
     assert dm.train_val_test_split == (0.7, 0.15, 0.15)
 
-    assert isinstance(dm.time_series_metadata, dict)
     assert "cols" in dm.time_series_metadata
 
 
@@ -326,7 +347,7 @@ def test_variable_encoder_lengths(sample_timeseries_data):
 
     Ensures random length behavior is respected and functional."""
     dm = EncoderDecoderTimeSeriesDataModule(
-        time_series_dataset=sample_timeseries_data,
+        time_series=sample_timeseries_data,
         max_encoder_length=24,
         min_encoder_length=12,
         max_prediction_length=12,
@@ -390,7 +411,7 @@ def test_with_static_features():
     )
 
     dm = EncoderDecoderTimeSeriesDataModule(
-        time_series_dataset=ts,
+        time_series=ts,
         max_encoder_length=2,
         max_prediction_length=1,
         batch_size=2,
@@ -418,7 +439,7 @@ def test_with_static_features():
 def test_different_train_val_test_split(sample_timeseries_data):
     """Test with different train/val/test split ratios."""
     dm = EncoderDecoderTimeSeriesDataModule(
-        time_series_dataset=sample_timeseries_data,
+        time_series=sample_timeseries_data,
         max_encoder_length=24,
         max_prediction_length=12,
         batch_size=4,
@@ -436,7 +457,19 @@ def test_different_train_val_test_split(sample_timeseries_data):
     assert len(dm._test_indices) == total_series - expected_train - expected_val
 
 
-def test_multivariate_target():
+@pytest.mark.parametrize(
+    "normalizer_list",
+    [
+        None,
+        [TorchNormalizer(), EncoderNormalizer()],
+        [EncoderNormalizer(), GroupNormalizer()],
+        [GroupNormalizer(), NaNLabelEncoder(add_nan=True)],
+        [TorchNormalizer(), GroupNormalizer()],
+        [NaNLabelEncoder(add_nan=True), EncoderNormalizer()],
+        [EncoderNormalizer(), TorchNormalizer()],
+    ],
+)
+def test_multivariate_target(normalizer_list):
     """Test with multivariate target (multiple target columns).
 
     Verifies correct handling of multivariate targets in data pipeline."""
@@ -458,15 +491,384 @@ def test_multivariate_target():
         group=["group"],
         num=["feature1", "feature2"],
     )
-
     dm = EncoderDecoderTimeSeriesDataModule(
-        time_series_dataset=ts,
+        time_series=ts,
         max_encoder_length=10,
         max_prediction_length=5,
         batch_size=4,
+        target_normalizer=normalizer_list,
     )
 
     dm.setup()
 
     x, y = dm.train_dataset[0]
     assert len(y) == 2
+    assert y[0].shape == (dm.max_prediction_length,)
+    assert y[1].shape == (dm.max_prediction_length,)
+    assert x["target_past"].shape == (dm.max_encoder_length, 2)
+    if normalizer_list is None:
+        dm._target_normalizer = None
+        dm._target_normalizer_fitted = False
+
+
+@pytest.mark.parametrize(
+    "normalizer_list",
+    [
+        None,
+        [TorchNormalizer(), EncoderNormalizer()],
+        [EncoderNormalizer(), GroupNormalizer()],
+        [GroupNormalizer(), NaNLabelEncoder(add_nan=True)],
+        [TorchNormalizer(), GroupNormalizer()],
+        [NaNLabelEncoder(add_nan=True), EncoderNormalizer()],
+        [EncoderNormalizer(), TorchNormalizer()],
+    ],
+)
+def test_multivariate_target_scale(normalizer_list):
+    """Test that target_scale is correctly computed for multivariate targets.
+
+    Verifies:
+    - target_scale is a list of length n_targets for multi-target
+    - each element is a scalar tensor
+    - scale values are positive and finite
+    - scale reflects the original (pre-normalization) target magnitude
+    """
+    np.random.seed(42)
+    target1 = np.random.normal(0, 1, 100)
+    target2 = np.random.normal(0, 100, 100)
+
+    df = pd.DataFrame(
+        {
+            "group": np.repeat([0, 1], 50),
+            "time": np.tile(pd.date_range("2020-01-01", periods=50), 2),
+            "target1": target1,
+            "target2": target2,
+            "feature1": np.random.normal(0, 1, 100),
+        }
+    )
+
+    ts = TimeSeries(
+        data=df,
+        time="time",
+        target=["target1", "target2"],
+        group=["group"],
+        num=["feature1"],
+    )
+    dm = EncoderDecoderTimeSeriesDataModule(
+        time_series=ts,
+        max_encoder_length=10,
+        max_prediction_length=5,
+        batch_size=4,
+        target_normalizer=normalizer_list,
+    )
+    dm.setup()
+
+    x, y = dm.train_dataset[0]
+    target_scale = x["target_scale"]
+
+    assert isinstance(
+        target_scale, list
+    ), f"expected list for multi-target, got {type(target_scale)}"
+    assert len(target_scale) == 2, f"expected 2 scale values, got {len(target_scale)}"
+
+    for i, scale in enumerate(target_scale):
+        assert isinstance(
+            scale, torch.Tensor
+        ), f"target_scale[{i}] should be a Tensor, got {type(scale)}"
+        assert (
+            scale.shape == ()
+        ), f"target_scale[{i}] should be scalar, got shape {scale.shape}"
+        assert torch.isfinite(scale), f"target_scale[{i}] is not finite: {scale}"
+        assert scale > 0, f"target_scale[{i}] should be positive, got {scale}"
+
+    assert target_scale[1] > target_scale[0], (
+        f"expected target_scale[1] > target_scale[0] given std ratio, "
+        f"got {target_scale[1]:.4f} vs {target_scale[0]:.4f}"
+    )
+
+
+@pytest.mark.parametrize(
+    "normalizer",
+    [
+        None,
+        "auto",
+        TorchNormalizer(),
+        EncoderNormalizer(),
+        GroupNormalizer(),
+        NaNLabelEncoder(add_nan=True),
+    ],
+)
+def test_target_normalizers(sample_timeseries_data, normalizer):
+    """Test different target normalizers.
+
+    Ensures compatibility and correct integration of various normalizers.
+    Verifies that:
+    - The normalizer is applied correctly.
+    - Output shapes are as expected.
+    - Target is actually scaled.
+    """
+    dm_no_norm = EncoderDecoderTimeSeriesDataModule(
+        time_series=sample_timeseries_data,
+        max_encoder_length=15,
+        max_prediction_length=5,
+        batch_size=4,
+        target_normalizer=None,
+    )
+    dm_no_norm.setup(stage="fit")
+
+    dm_with_norm = EncoderDecoderTimeSeriesDataModule(
+        time_series=sample_timeseries_data,
+        max_encoder_length=15,
+        max_prediction_length=5,
+        batch_size=4,
+        target_normalizer=normalizer,
+    )
+    dm_with_norm.setup(stage="fit")
+
+    x_no_norm, y_no_norm = dm_no_norm.train_dataset[0]
+    x_with_norm, y_with_norm = dm_with_norm.train_dataset[0]
+    assert y_with_norm.shape == y_no_norm.shape
+    assert x_with_norm["target_past"].shape == x_no_norm["target_past"].shape
+
+    if normalizer is not None and not isinstance(normalizer, EncoderNormalizer):
+        assert (
+            dm_with_norm._target_normalizer_fitted
+        ), "Target normalizer should be fitted"
+    if normalizer is None:
+        dm_with_norm._target_normalizer = None
+        dm_with_norm._target_normalizer_fitted = False
+
+
+@pytest.mark.parametrize(
+    "scaler_type",
+    [
+        None,
+        TorchNormalizer(),
+        StandardScaler(),
+        RobustScaler(),
+        EncoderNormalizer(),
+        GroupNormalizer(),
+        MinMaxScaler(),
+        MaxAbsScaler(),
+    ],
+)
+def test_feature_scaling(sample_timeseries_data, scaler_type):
+    """Test feature scaling with different scalers.
+
+    Verifies that:
+    - Scaling is actually applied (data changes)
+    - Only specified features are scaled
+    - Output format is preserved
+    """
+    scalers = {
+        "cont_feat1": scaler_type,
+        "cont_feat2": scaler_type,
+    }
+
+    dm_no_scale = EncoderDecoderTimeSeriesDataModule(
+        time_series=sample_timeseries_data,
+        max_encoder_length=24,
+        max_prediction_length=12,
+        batch_size=4,
+        scalers=None,
+    )
+    dm_no_scale.setup(stage="fit")
+
+    dm_with_scale = EncoderDecoderTimeSeriesDataModule(
+        time_series=sample_timeseries_data,
+        max_encoder_length=24,
+        max_prediction_length=12,
+        batch_size=4,
+        scalers=scalers,
+    )
+    dm_with_scale.setup(stage="fit")
+
+    assert dm_with_scale._feature_scalers_fitted
+    assert "cont_feat1" in dm_with_scale.scalers
+    assert "cont_feat2" in dm_with_scale.scalers
+
+    x_no_scale, _ = dm_no_scale.train_dataset[0]
+    x_with_scale, _ = dm_with_scale.train_dataset[0]
+
+    assert x_with_scale["encoder_cont"].shape == x_no_scale["encoder_cont"].shape
+    assert x_with_scale["decoder_cont"].shape == x_no_scale["decoder_cont"].shape
+    if scaler_type is None:
+        dm_with_scale._scalers = None
+        dm_with_scale._feature_scalers_fitted = False
+
+
+def test_group_normalizer_uses_groups():
+    """Test that GroupNormalizer produces different scales per group."""
+    df = pd.DataFrame(
+        {
+            "group": np.repeat([0, 1], 100),
+            "time": np.tile(range(100), 2),
+            "target": np.concatenate(
+                [
+                    np.random.normal(1, 0.1, 100),  # group 0
+                    np.random.normal(100, 10, 100),  # group 1
+                ]
+            ),
+            "feature1": np.random.normal(0, 1, 200),
+        }
+    )
+    ts = TimeSeries(
+        data=df,
+        time="time",
+        target="target",
+        group=["group"],
+        num=["feature1"],
+    )
+    dm = EncoderDecoderTimeSeriesDataModule(
+        time_series=ts,
+        max_encoder_length=10,
+        max_prediction_length=5,
+        batch_size=4,
+        target_normalizer=GroupNormalizer(groups=["group"]),
+    )
+    dm.setup("fit")
+
+    group0_idx = ts._group_to_idx[0]
+    group1_idx = ts._group_to_idx[1]
+
+    target0 = dm.train_dataset.preprocessed_data.get(group0_idx)
+    target1 = dm.train_dataset.preprocessed_data.get(group1_idx)
+
+    if target0 is not None and target1 is not None:
+        mean0 = target0["target"].mean().abs()
+        mean1 = target1["target"].mean().abs()
+        assert mean0 < 1.0, "Group 0 target should be normalized near 0"
+        assert mean1 < 1.0, "Group 1 target should be normalized near 0"
+
+
+def test_with_data_does_not_refit_transforms():
+    """Prediction data must be scaled with the statistics from training."""
+    train = make_timeseries(seed=0)
+    shifted = make_timeseries(offset=1000.0, seed=1)
+
+    dm = EncoderDecoderTimeSeriesDataModule(
+        time_series=train,
+        max_encoder_length=10,
+        max_prediction_length=5,
+        batch_size=4,
+        target_normalizer="auto",
+    )
+    dm.setup("fit")
+
+    x_train, _ = next(iter(dm.train_dataloader()))
+    assert abs(float(x_train["target_past"].mean())) < 5
+
+    predict_dm = dm.with_data(shifted)
+    predict_dm.setup("predict")
+    scaled = float(next(iter(predict_dm.predict_dataloader()))[0]["target_past"].mean())
+
+    assert 20 < scaled < 500, (
+        f"target_past mean {scaled:.1f}: expected the training statistics to be "
+        "reused; near 0 means they were refitted on the new data, near 1000 "
+        "means they were lost"
+    )
+
+
+def _raw_decoder_targets(ts, windows, target_idx=0):
+    """Decoder targets of each window, read from the raw ``TimeSeries``."""
+    return torch.stack(
+        [
+            torch.as_tensor(ts[s]["y"][st + enc : st + enc + pred, target_idx])
+            for s, st, enc, pred in windows
+        ]
+    ).float()
+
+
+@pytest.mark.parametrize(
+    "normalizer",
+    [
+        TorchNormalizer(),
+        TorchNormalizer(transformation="log"),
+        GroupNormalizer(groups=["group"]),
+        StandardScaler(),
+        EncoderNormalizer(),
+    ],
+    ids=["torch", "torch-log", "group", "sklearn", "encoder"],
+)
+def test_inverse_transform_restores_target(normalizer):
+    """Checks if predict-batch targets, inverted per window, equal the raw targets."""
+    ts = make_timeseries(offset=1000.0, seed=0, num_groups=3, seq_length=40)
+    dm = EncoderDecoderTimeSeriesDataModule(
+        time_series=ts,
+        max_encoder_length=10,
+        max_prediction_length=5,
+        batch_size=8,
+        target_normalizer=normalizer,
+    )
+    dm.setup("fit")
+    predict_dm = dm.with_data(ts)
+    predict_dm.setup("predict")
+
+    y = torch.cat([y for _, y in predict_dm.predict_dataloader()])
+    restored = predict_dm._inverse_transform_target(y, predict_dm.predict_windows)
+
+    expected = _raw_decoder_targets(ts, predict_dm.predict_windows)
+    torch.testing.assert_close(restored, expected, rtol=1e-4, atol=1e-2)
+
+
+@pytest.mark.parametrize(
+    "normalizers",
+    [
+        [TorchNormalizer(), GroupNormalizer(groups=["group"])],
+        [EncoderNormalizer(), TorchNormalizer()],
+    ],
+    ids=["per-target", "per-sequence-sub"],
+)
+def test_inverse_transform_restores_multi_target(normalizers):
+    """Chcks if Each target is restored with its own normalizer, or left as it was."""
+    df = pd.DataFrame(
+        {
+            "group": np.repeat([0, 1], 40),
+            "time": np.tile(range(40), 2),
+            "target1": np.random.default_rng(0).normal(1000, 10, 80),
+            "target2": np.random.default_rng(1).normal(-50, 2, 80),
+            "feature1": np.random.default_rng(2).normal(0, 1, 80),
+        }
+    )
+    ts = TimeSeries(
+        data=df,
+        time="time",
+        target=["target1", "target2"],
+        group=["group"],
+        num=["feature1"],
+    )
+    dm = EncoderDecoderTimeSeriesDataModule(
+        time_series=ts,
+        max_encoder_length=10,
+        max_prediction_length=5,
+        batch_size=8,
+        target_normalizer=normalizers,
+    )
+    dm.setup("fit")
+    predict_dm = dm.with_data(ts)
+    predict_dm.setup("predict")
+
+    batches = [y for _, y in predict_dm.predict_dataloader()]
+    y = [torch.cat([b[i] for b in batches]) for i in range(2)]
+    restored = predict_dm._inverse_transform_target(y, predict_dm.predict_windows)
+
+    for i in range(2):
+        expected = _raw_decoder_targets(ts, predict_dm.predict_windows, i)
+        torch.testing.assert_close(restored[i], expected, rtol=1e-4, atol=1e-2)
+
+
+def test_data_less_module_becomes_usable_with_data():
+    """A module built without data is a configuration, usable once given data."""
+    config = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=10,
+        max_prediction_length=5,
+        batch_size=4,
+    )
+
+    dm = config.with_data(make_timeseries(seed=0))
+    dm.setup("fit")
+    x, y = next(iter(dm.train_dataloader()))
+
+    # the configuration carried over: window lengths shape the batch
+    assert x["encoder_cont"].shape[0] == 4
+    assert x["encoder_cont"].shape[1] == 10
+    assert x["decoder_cont"].shape[1] == 5

@@ -38,7 +38,56 @@ from pytorch_forecasting.models.timexer.sub_modules import (
 
 
 class TimeXer(BaseModelWithCovariates):
-    """TimeXer model for time series forecasting with exogenous variables."""
+    """TimeXer model for time series forecasting with exogenous variables.
+
+    Examples
+    --------
+    >>> import pandas as pd
+    >>> import numpy as np
+    >>> from lightning.pytorch import Trainer
+    >>> from pytorch_forecasting import TimeSeriesDataSet
+    >>> from pytorch_forecasting.models import TimeXer
+    >>>
+    >>> # Generate toy sequential data
+    >>> data = pd.DataFrame(
+    ...     {
+    ...         "time_idx": np.tile(np.arange(40), 2),
+    ...         "target": np.random.randn(80),
+    ...         "group": np.repeat(["A", "B"], 40),
+    ...     }
+    ... )
+    >>>
+    >>> training = TimeSeriesDataSet(
+    ...     data,
+    ...     time_idx="time_idx",
+    ...     target="target",
+    ...     group_ids=["group"],
+    ...     min_encoder_length=16,
+    ...     max_encoder_length=16,
+    ...     min_prediction_length=4,
+    ...     max_prediction_length=4,
+    ...     time_varying_unknown_reals=["target"],
+    ... )
+    >>> dataloader = training.to_dataloader(batch_size=4)
+    >>>
+    >>> model = TimeXer.from_dataset(
+    ...     training,
+    ...     hidden_size=16,
+    ...     n_heads=2,
+    ...     e_layers=1,
+    ...     d_ff=32,
+    ...     patch_length=8,
+    ... )
+    >>> trainer = Trainer(
+    ...     fast_dev_run=True,
+    ...     accelerator="cpu",
+    ...     enable_model_summary=False,
+    ...     enable_progress_bar=False,
+    ...     logger=False,
+    ... )
+    >>> trainer.fit(model, dataloader)
+    >>> predictions = model.predict(dataloader)
+    """
 
     @classmethod
     def _pkg(cls):
@@ -315,14 +364,22 @@ class TimeXer(BaseModelWithCovariates):
         """
         Create model from dataset and set parameters related to covariates.
 
-        Args:
-            dataset: timeseries dataset
-            allowed_encoder_known_variable_names: list of known variables that are allowed in encoder, defaults to all
-            **kwargs: additional arguments such as hyperparameters for model (see ``__init__()``)
+        Parameters
+        ----------
+        dataset : TimeSeriesDataSet
+            Timeseries dataset.
+        allowed_encoder_known_variable_names : list[str], optional
+            List of known variables that are allowed in encoder.
+            Defaults to all.
+        **kwargs
+            Additional arguments such as hyperparameters for model
+            (see ``__init__()``).
 
-        Returns:
-            TimeXer
-        """  # noqa: E501
+        Returns
+        -------
+        TimeXer
+            Model instance.
+        """
         new_kwargs = copy(kwargs)
         new_kwargs.update(
             {
@@ -343,8 +400,10 @@ class TimeXer(BaseModelWithCovariates):
         """
         Forecast for univariate or multivariate with single target (MS) case.
 
-        Args:
-            x: Dictionary containing entries for encoder_cat, encoder_cont
+        Parameters
+        ----------
+        x : dict[str, torch.Tensor]
+            Dictionary containing entries for encoder_cat, encoder_cont.
         """
         encoder_cont = x["encoder_cont"]
         encoder_time_idx = x.get("encoder_time_idx", None)
@@ -376,10 +435,15 @@ class TimeXer(BaseModelWithCovariates):
         """
         Forecast for multivariate with multiple targets (M) case.
 
-        Args:
-            x: Dictionary containing entries for encoder_cat, encoder_cont
-        Returns:
-            Dictionary with predictions
+        Parameters
+        ----------
+        x : dict[str, torch.Tensor]
+            Dictionary containing entries for encoder_cat, encoder_cont.
+
+        Returns
+        -------
+        dict[str, torch.Tensor]
+            Dictionary with predictions.
         """
 
         encoder_cont = x["encoder_cont"]
@@ -413,10 +477,13 @@ class TimeXer(BaseModelWithCovariates):
 
     @property
     def decoder_covariate_size(self) -> int:
-        """Decoder covariates size.
+        """
+        Decoder covariates size.
 
-        Returns:
-            int: size of time-dependent covariates used by the decoder
+        Returns
+        -------
+        int
+            Size of time-dependent covariates used by the decoder.
         """
         return len(
             set(self.hparams.time_varying_reals_decoder) - set(self.target_names)
@@ -427,10 +494,13 @@ class TimeXer(BaseModelWithCovariates):
 
     @property
     def encoder_covariate_size(self) -> int:
-        """Encoder covariate size.
+        """
+        Encoder covariate size.
 
-        Returns:
-            int: size of time-dependent covariates used by the encoder
+        Returns
+        -------
+        int
+            Size of time-dependent covariates used by the encoder.
         """
         return len(
             set(self.hparams.time_varying_reals_encoder) - set(self.target_names)
@@ -441,10 +511,13 @@ class TimeXer(BaseModelWithCovariates):
 
     @property
     def static_size(self) -> int:
-        """Static covariate size.
+        """
+        Static covariate size.
 
-        Returns:
-            int: size of static covariates
+        Returns
+        -------
+        int
+            Size of static covariates.
         """
         return len(self.hparams.static_reals) + sum(
             self.embeddings.output_size[name]
@@ -455,11 +528,15 @@ class TimeXer(BaseModelWithCovariates):
         """
         Forward pass of the model.
 
-        Args:
-            x: Dictionary containing model inputs
+        Parameters
+        ----------
+        x : dict[str, torch.Tensor]
+            Dictionary containing model inputs.
 
-        Returns:
-            Dictionary with model outputs
+        Returns
+        -------
+        dict[str, torch.Tensor]
+            Dictionary with model outputs.
         """
         if (
             self.hparams.task_name == "long_term_forecast"

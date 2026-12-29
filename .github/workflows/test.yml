@@ -19,10 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: repository checkout step
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: python environment step
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -30,7 +30,7 @@ jobs:
         run: python3 -m pip install pre-commit
 
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -52,14 +52,32 @@ jobs:
             echo "No changed files to check."
           fi
 
-  run-notebook-tutorials:
-    name: Run notebook tutorials
+  smoke-test:
+    name: smoke-test
     needs: code-quality
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
+
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install ".[dev,github-actions]"
+
+      - name: Run smoke tests
+        run: python -m pytest pytorch_forecasting/tests -k "test_pkg_linkage or test_forecaster_linkage" -x --no-cov
+
+  run-notebook-tutorials:
+    name: Run notebook tutorials
+    needs: smoke-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: Install dependencies
@@ -76,7 +94,7 @@ jobs:
 
   pytest-nosoftdeps:
     name: no-softdeps
-    needs: code-quality
+    needs: smoke-test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -85,10 +103,10 @@ jobs:
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -115,7 +133,7 @@ jobs:
         run: python -m pytest
 
   test-deps-2025:
-    needs: pytest-nosoftdeps
+    needs: smoke-test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -124,10 +142,15 @@ jobs:
         python-version: ["3.12"]
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -138,11 +161,16 @@ jobs:
 
       - name: Install dependencies
         shell: bash
-        run: |
-          pip install ".[dev, dependencies_2025, github-actions]"
+        run: >
+          uv pip install ".[dev, github-actions]"
+          --exclude-newer-package "scikit-base=false"
+          --exclude-newer-package "setuptools=false"
+        env:
+          UV_SYSTEM_PYTHON: 1
+          UV_EXCLUDE_NEWER: "2025-08-01"
 
       - name: Show dependencies
-        run: python -m pip list
+        run: uv pip list
 
       - name: Run pytest
         shell: bash
@@ -150,7 +178,7 @@ jobs:
 
   pytest:
     name: Run pytest
-    needs: pytest-nosoftdeps
+    needs: smoke-test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -159,10 +187,10 @@ jobs:
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -195,7 +223,7 @@ jobs:
           coverage xml
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         if: always()
         continue-on-error: true
         with:
