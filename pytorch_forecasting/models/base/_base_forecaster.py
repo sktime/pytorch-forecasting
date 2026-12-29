@@ -15,6 +15,84 @@ from pytorch_forecasting.data import TimeSeries
 from pytorch_forecasting.models.base._base_object import _BasePtObject_v2
 
 
+def _save_artifact_files(
+    output_dir: Path,
+    checkpoint_path: Path | None,
+    model_cfg: dict[str, Any],
+    datamodule: LightningDataModule | None,
+    datamodule_cfg: dict[str, Any],
+) -> None:
+    """Save shared and checkpoint-specific configuration artifacts."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    if datamodule is not None:
+        if hasattr(datamodule, "_init_kwargs"):
+            dm_cfg = datamodule._init_kwargs
+        else:
+            dm_cfg = dict(getattr(datamodule, "hparams", {}))
+    else:
+        dm_cfg = datamodule_cfg
+
+    prefix = (
+        f"{checkpoint_path.stem}_"
+        if checkpoint_path is not None and checkpoint_path.name
+        else ""
+    )
+
+    for filename, payload in (
+        ("datamodule_cfg.pkl", dm_cfg),
+        ("model_cfg.pkl", model_cfg),
+    ):
+        if prefix:
+            with open(output_dir / f"{prefix}{filename}", "wb") as f:
+                pickle.dump(payload, f)
+        with open(output_dir / filename, "wb") as f:
+            pickle.dump(payload, f)
+
+    if datamodule is not None and hasattr(datamodule, "metadata"):
+        if prefix:
+            with open(output_dir / f"{prefix}metadata.pkl", "wb") as f:
+                pickle.dump(datamodule.metadata, f)
+        with open(output_dir / "metadata.pkl", "wb") as f:
+            pickle.dump(datamodule.metadata, f)
+
+    if datamodule is not None:
+        transforms = {}
+        for attr in (
+            "_target_normalizer",
+            "_target_normalizer_fitted",
+            "_scalers",
+            "_feature_scalers_fitted",
+            "time_series_metadata",
+        ):
+            if hasattr(datamodule, attr):
+                transforms[attr] = getattr(datamodule, attr)
+        if transforms:
+            transforms_path = (
+                output_dir / f"{prefix}transforms.pkl"
+                if prefix
+                else output_dir / "transforms.pkl"
+            )
+            with open(transforms_path, "wb") as f:
+                pickle.dump(transforms, f)
+
+
+class _ArtifactWriter:
+    """Picklable checkpoint artifact writer bound to a candidate datamodule."""
+
+    def __init__(self, model_cfg: dict[str, Any], datamodule: LightningDataModule):
+        self.model_cfg = model_cfg
+        self.datamodule = datamodule
+
+    def __call__(self, checkpoint_path: Path) -> None:
+        _save_artifact_files(
+            checkpoint_path.parent,
+            checkpoint_path,
+            self.model_cfg,
+            self.datamodule,
+            {},
+        )
+
+
 class _ArtifactModelCheckpoint(ModelCheckpoint):
     """ModelCheckpoint that writes per-checkpoint forecaster artifacts on save."""
 
@@ -26,6 +104,17 @@ class _ArtifactModelCheckpoint(ModelCheckpoint):
         super()._save_checkpoint(trainer, filepath)
         if trainer.is_global_zero:
             self._save_fn(Path(filepath))
+
+    def _remove_checkpoint(self, trainer: Trainer, filepath: str) -> None:
+        super()._remove_checkpoint(trainer, filepath)
+        checkpoint = Path(filepath)
+        for suffix in (
+            "datamodule_cfg.pkl",
+            "model_cfg.pkl",
+            "metadata.pkl",
+            "transforms.pkl",
+        ):
+            checkpoint.with_name(f"{checkpoint.stem}_{suffix}").unlink(missing_ok=True)
 
 
 def _clone_trainer(trainer: Trainer) -> Trainer:
@@ -343,58 +432,14 @@ class BaseForecaster(_BasePtObject_v2):
         datamodule: LightningDataModule | None = None,
     ):
         """Save all configuration artifacts."""
-        output_dir.mkdir(parents=True, exist_ok=True)
         dm = datamodule if datamodule is not None else self.datamodule_
-        if dm is not None:
-            if hasattr(dm, "_init_kwargs"):
-                dm_cfg = dm._init_kwargs
-            else:
-                dm_cfg = dict(getattr(dm, "hparams", {}))
-        else:
-            dm_cfg = self.datamodule_cfg
-
-        prefix = (
-            f"{checkpoint_path.stem}_"
-            if checkpoint_path is not None and checkpoint_path.name
-            else ""
+        _save_artifact_files(
+            output_dir,
+            checkpoint_path,
+            self.model_cfg,
+            dm,
+            self.datamodule_cfg,
         )
-
-        for filename, payload in (
-            ("datamodule_cfg.pkl", dm_cfg),
-            ("model_cfg.pkl", self.model_cfg),
-        ):
-            if prefix:
-                with open(output_dir / f"{prefix}{filename}", "wb") as f:
-                    pickle.dump(payload, f)
-            with open(output_dir / filename, "wb") as f:
-                pickle.dump(payload, f)
-
-        if dm is not None and hasattr(dm, "metadata"):
-            if prefix:
-                with open(output_dir / f"{prefix}metadata.pkl", "wb") as f:
-                    pickle.dump(dm.metadata, f)
-            with open(output_dir / "metadata.pkl", "wb") as f:
-                pickle.dump(dm.metadata, f)
-
-        if dm is not None:
-            transforms = {}
-            for attr in (
-                "_target_normalizer",
-                "_target_normalizer_fitted",
-                "_scalers",
-                "_feature_scalers_fitted",
-                "time_series_metadata",
-            ):
-                if hasattr(dm, attr):
-                    transforms[attr] = getattr(dm, attr)
-            if transforms:
-                transforms_path = (
-                    output_dir / f"{prefix}transforms.pkl"
-                    if prefix
-                    else output_dir / "transforms.pkl"
-                )
-                with open(transforms_path, "wb") as f:
-                    pickle.dump(transforms, f)
 
     def fit(
         self,
@@ -460,9 +505,7 @@ class BaseForecaster(_BasePtObject_v2):
             if ckpt_kwargs:
                 default_ckpt_kwargs.update(ckpt_kwargs)
             checkpoint_cb = _ArtifactModelCheckpoint(
-                save_fn=lambda ckpt: self._save_artifact(
-                    ckpt.parent, ckpt, datamodule=datamodule
-                ),
+                save_fn=_ArtifactWriter(self.model_cfg, datamodule),
                 **default_ckpt_kwargs,
             )
             trainer_.callbacks.append(checkpoint_cb)

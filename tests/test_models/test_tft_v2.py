@@ -1,4 +1,6 @@
+from pathlib import Path
 import pickle
+from types import SimpleNamespace
 
 from lightning.pytorch import Trainer
 from lightning.pytorch.callbacks import Callback
@@ -10,6 +12,7 @@ import torch.nn as nn
 
 from pytorch_forecasting.data.data_module import EncoderDecoderTimeSeriesDataModule
 from pytorch_forecasting.data.timeseries import TimeSeries
+from pytorch_forecasting.models.base._base_forecaster import _ArtifactModelCheckpoint
 from pytorch_forecasting.models.temporal_fusion_transformer import TFTForecaster
 from pytorch_forecasting.models.temporal_fusion_transformer._tft_v2 import TFT
 
@@ -765,6 +768,50 @@ def test_refit_artifacts_describe_new_datamodule(forecaster_for_test, tmp_path):
     assert second_datamodule_cfg is not None
     assert second_metadata == forecaster_for_test.datamodule_.metadata
     assert second_metadata != first_metadata
+    checkpoint_cb = next(
+        callback
+        for callback in forecaster_for_test.trainer_.callbacks
+        if isinstance(callback, _ArtifactModelCheckpoint)
+    )
+    assert checkpoint_cb._save_fn.datamodule is forecaster_for_test.datamodule_
+    pickle.dumps(checkpoint_cb)
+
+
+def test_checkpoint_pruning_removes_only_matching_sidecars(tmp_path):
+    checkpoint = tmp_path / "pruned.ckpt"
+    retained_checkpoint = tmp_path / "retained.ckpt"
+    suffixes = (
+        "datamodule_cfg.pkl",
+        "model_cfg.pkl",
+        "metadata.pkl",
+        "transforms.pkl",
+    )
+    checkpoint.touch()
+    retained_checkpoint.touch()
+    for suffix in suffixes:
+        checkpoint.with_name(f"{checkpoint.stem}_{suffix}").touch()
+        retained_checkpoint.with_name(f"{retained_checkpoint.stem}_{suffix}").touch()
+        (tmp_path / suffix).touch()
+
+    class _Strategy:
+        @staticmethod
+        def remove_checkpoint(filepath):
+            Path(filepath).unlink()
+
+    callback = _ArtifactModelCheckpoint(save_fn=None, dirpath=tmp_path)
+    callback._remove_checkpoint(SimpleNamespace(strategy=_Strategy()), str(checkpoint))
+
+    assert not checkpoint.exists()
+    assert all(
+        not checkpoint.with_name(f"{checkpoint.stem}_{suffix}").exists()
+        for suffix in suffixes
+    )
+    assert retained_checkpoint.exists()
+    assert all(
+        retained_checkpoint.with_name(f"{retained_checkpoint.stem}_{suffix}").exists()
+        for suffix in suffixes
+    )
+    assert all((tmp_path / suffix).exists() for suffix in suffixes)
 
 
 def test_checkpoint_transforms_are_saved_per_checkpoint(
