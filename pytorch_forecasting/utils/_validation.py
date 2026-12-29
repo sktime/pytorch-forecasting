@@ -4,6 +4,8 @@ from collections.abc import Sequence
 import math
 import numbers
 
+import numpy as np
+
 
 def _check_type(value, expected, name, allow_none=False, hint=""):
     """Raise ``TypeError`` unless ``value`` is an instance of ``expected``.
@@ -38,7 +40,9 @@ def _check_int(value, name, allow_none):
     """Raise ``TypeError`` unless ``value`` is an integer (or ``None`` if allowed)."""
     if value is None and allow_none:
         return
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+    if isinstance(value, (bool, np.timedelta64)) or not isinstance(
+        value, numbers.Integral
+    ):
         raise TypeError(f"`{name}` must be an integer, got {type(value).__name__}.")
 
 
