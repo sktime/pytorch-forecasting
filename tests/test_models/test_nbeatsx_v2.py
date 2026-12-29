@@ -170,6 +170,30 @@ def test_future_prediction_uses_only_observed_encoder(data):
     assert (frame["time"] == 12).any()
     assert frame["time"].max() == 13
 
+    reordered = TimeSeries(
+        data.data[
+            [
+                "time",
+                "group",
+                "known",
+                "known_category",
+                "observed",
+                "observed_category",
+                "static",
+                "value",
+            ]
+        ],
+        data_future=future,
+        time="time",
+        group="group",
+        known=["known", "known_category"],
+        cat=["observed_category", "known_category", "static"],
+        static=["static"],
+    )
+    aligned_result = model.predict(reordered, return_info=["x"])
+    pd.testing.assert_frame_equal(frame, aligned_result.to_pandas())
+    assert aligned_result.info["x"]["encoder_mask"].all()
+
 
 @pytest.mark.parametrize(
     ("metadata_change", "match"),

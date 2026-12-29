@@ -137,6 +137,36 @@ class NBeatsXForecaster(BaseForecaster):
 
     def _load_datamodule(self, data: TimeSeries) -> EncoderDecoderTimeSeriesDataModule:
         """Keep prediction windows with a full observed encoder history."""
+        if self._is_fitted:
+            expected = self.datamodule_.time_series_metadata["cols"]["x"]
+            actual = data.get_metadata()["cols"]["x"]
+            if (
+                actual != expected
+                and len(actual) == len(expected)
+                and set(actual) == set(expected)
+            ):
+                frame = data.data
+                other_columns = [col for col in frame.columns if col not in expected]
+                future = data.data_future
+                if future is not None:
+                    future_columns = [col for col in expected if col in future.columns]
+                    future_other = [
+                        col for col in future.columns if col not in expected
+                    ]
+                    future = future[future_other + future_columns]
+                data = TimeSeries(
+                    frame[other_columns + expected],
+                    data_future=future,
+                    time=data._time,
+                    target=data.get_metadata()["cols"]["y"],
+                    group=data.group,
+                    weight=data.weight,
+                    num=data.num,
+                    cat=data.cat,
+                    known=data.known,
+                    unknown=data.unknown,
+                    static=data.static,
+                )
         datamodule = super()._load_datamodule(data)
         dataset = datamodule.predict_dataset
         # Prediction output uses these same windows to label rows.
