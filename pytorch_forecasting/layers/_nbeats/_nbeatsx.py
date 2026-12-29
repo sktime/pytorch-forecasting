@@ -125,6 +125,10 @@ class NBEATSxBlock(nn.Module, TrendMixin, SeasonalMixin):
                 expansion_coefficient_length,
             )
             backcast_size = forecast_size = prediction_length
+            if prediction_length == 1:
+                # Use the cosine at zero frequency for the single basis row.
+                self.S_backcast.fill_(1)
+                self.S_forecast.fill_(1)
         elif stack_type == "exogenous":
             backcast_size = forecast_size = exogenous_size
         elif stack_type == "generic":

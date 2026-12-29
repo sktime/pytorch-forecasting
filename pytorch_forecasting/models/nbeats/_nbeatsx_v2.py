@@ -4,6 +4,7 @@ from importlib import import_module
 
 import torch
 from torch import nn
+from torchmetrics import Metric as TorchMetric
 
 from pytorch_forecasting.layers._nbeats._nbeatsx import (
     make_nbeatsx_blocks,
@@ -26,11 +27,12 @@ class NBeatsX_v2(BaseModel):
     parameters. Pass the fitted data pipeline's ``metadata`` when constructing
     this model directly. Pass the original column schema as ``schema`` for target
     validation and exogenous stacks. Forecasts and backcasts use normalized
-    target space.
+    target space. When loading a Lightning checkpoint directly, pass the original
+    ``loss`` if one was specified when training.
     """
 
     @classmethod
-    def _pkg(cls):
+    def _forecaster(cls):
         """Return the public forecaster without a module-level import cycle."""
         return import_module(
             "pytorch_forecasting.models.nbeats._nbeatsx_forecaster_v2"
@@ -54,7 +56,12 @@ class NBeatsX_v2(BaseModel):
         lr_scheduler_params: dict | None = None,
         metadata=None,
         schema=None,
+        requires_explicit_loss: bool = False,
     ):
+        if requires_explicit_loss and loss is None:
+            raise ValueError(
+                "Pass the original loss when loading this NBeatsX checkpoint"
+            )
         if metadata is None:
             raise ValueError("NBeatsX_v2 requires encoder-decoder datamodule metadata")
         # Older checkpoints stored these model inputs on the datamodule metadata.
@@ -113,6 +120,7 @@ class NBeatsX_v2(BaseModel):
             lr_scheduler_params=lr_scheduler_params,
         )
         self.save_hyperparameters(ignore=["loss", "logging_metrics", "metadata"])
+        self.hparams.requires_explicit_loss = loss is not None
         self.metadata = metadata
 
         encoder_size = metadata["encoder_cont"] + metadata["encoder_cat"]
@@ -197,9 +205,14 @@ class NBeatsX_v2(BaseModel):
             kwargs = (
                 {"encoder_target": encoder_target} if isinstance(metric, MASE) else {}
             )
+            metric_prediction = (
+                prediction
+                if isinstance(metric, TorchMetric)
+                else prediction.squeeze(-1)
+            )
             self.log(
                 f"{stage}_{type(metric).__name__}",
-                metric(prediction, target, **kwargs),
+                metric(metric_prediction, target, **kwargs),
                 on_step=False,
                 on_epoch=True,
                 prog_bar=True,

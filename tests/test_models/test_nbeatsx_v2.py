@@ -8,6 +8,7 @@ import torch
 
 from pytorch_forecasting.data import TimeSeries
 from pytorch_forecasting.data.data_module import EncoderDecoderTimeSeriesDataModule
+from pytorch_forecasting.layers._nbeats._nbeatsx import NBEATSxBlock
 from pytorch_forecasting.metrics import MAE, MASE
 from pytorch_forecasting.models import NBeatsXForecaster
 
@@ -38,13 +39,15 @@ def data():
     )
 
 
-def test_forecaster_exogenous_fit_predict(data, tmp_path):
+@pytest.mark.parametrize("loss", [None, torch.nn.L1Loss()])
+def test_forecaster_exogenous_fit_predict(data, tmp_path, loss):
     model = NBeatsXForecaster(
         stack_types=["exogenous"],
         widths=[8],
         num_blocks=[1],
         num_block_layers=[1],
-        logging_metrics=[MASE(), MAE()],
+        loss=loss,
+        logging_metrics=[MASE(), MAE(), torch.nn.MSELoss()],
         datamodule=EncoderDecoderTimeSeriesDataModule(
             max_encoder_length=4,
             max_prediction_length=2,
@@ -64,6 +67,21 @@ def test_forecaster_exogenous_fit_predict(data, tmp_path):
     checkpoint = model.fit(data, ckpt_dir=tmp_path)
     assert "train_MASE" in model.trainer_.callback_metrics
     assert "val_MASE" in model.trainer_.callback_metrics
+    assert torch.isfinite(model.trainer_.callback_metrics["val_MSELoss"])
+    assert model.model.forecaster is NBeatsXForecaster
+    model_cls = type(model.model)
+    if loss is None:
+        direct = model_cls.load_from_checkpoint(
+            checkpoint, metadata=model.model.metadata
+        )
+        assert isinstance(direct.loss, MASE)
+    else:
+        with pytest.raises(ValueError, match="Pass the original loss"):
+            model_cls.load_from_checkpoint(checkpoint, metadata=model.model.metadata)
+        direct = model_cls.load_from_checkpoint(
+            checkpoint, metadata=model.model.metadata, loss=torch.nn.L1Loss()
+        )
+        assert isinstance(direct.loss, torch.nn.L1Loss)
     prediction = model.predict(data, return_info=["x"])
     assert isinstance(prediction, TimeSeries)
     assert prediction.metadata.is_prediction
@@ -90,6 +108,18 @@ def test_forecaster_exogenous_fit_predict(data, tmp_path):
         out["prediction"].squeeze(-1),
         4 * x["decoder_cont"][..., 0] + 5 * x["decoder_cat"][..., 0],
     )
+
+
+def test_one_step_seasonal_basis():
+    block = NBEATSxBlock("seasonality", 4, 4, 1, 8, 1, 3, 0, 0.0)
+    with torch.no_grad():
+        block.theta_b_fc.weight.zero_()
+        block.theta_b_fc.bias.fill_(2)
+        block.theta_f_fc.weight.zero_()
+        block.theta_f_fc.bias.fill_(3)
+    backcast, forecast = block(torch.zeros(2, 4), torch.empty(2, 0), None, None)
+    torch.testing.assert_close(backcast, torch.full((2, 4), 2.0))
+    torch.testing.assert_close(forecast, torch.full((2, 1), 3.0))
 
 
 def test_future_prediction_uses_only_observed_encoder(data):
@@ -135,9 +165,10 @@ def test_future_prediction_uses_only_observed_encoder(data):
     model.fit(data, save_ckpt=False)
     result = model.predict(future_data, return_info=["x"])
     assert result.info["x"]["encoder_mask"].all()
-    assert np.isfinite(result.to_pandas()["value"]).all()
-    assert (result.to_pandas()["_time_idx"] == 12).any()
-    assert result.to_pandas()["_time_idx"].max() == 13
+    frame = result.to_pandas()
+    assert np.isfinite(frame["value"]).all()
+    assert (frame["time"] == 12).any()
+    assert frame["time"].max() == 13
 
 
 @pytest.mark.parametrize(
