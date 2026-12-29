@@ -304,6 +304,27 @@ def test_MultivariateNormalDistributionLoss(center, transformation):
         assert torch.isclose(target.std(), samples.std(), atol=0.1, rtol=0.7)
 
 
+@pytest.mark.parametrize("transformation", ["relu", "count"])
+def test_MultivariateNormalDistributionLoss_volume_preserving(transformation):
+    """Loss is that of the plain normal, as relu and count have a log det of 0."""
+    normalizer = TorchNormalizer(
+        method="identity", center=False, transformation=transformation
+    )
+    target = torch.rand(4, 6) + 1.0
+    normalizer.fit(target.flatten())
+
+    loss = MultivariateNormalDistributionLoss(rank=2)
+    y_pred = loss.rescale_parameters(
+        torch.randn(4, 6, 4),
+        target_scale=torch.tensor([[0.0, 1.0]]).expand(4, 2),
+        encoder=normalizer,
+    )
+    normal = loss.map_x_to_distribution(y_pred).base_dist
+    y = normalizer.preprocess(target).transpose(0, 1)
+    expected = -normal.log_prob(y).sum() * len(target)
+    assert torch.isclose(loss.loss(y_pred, target), expected)
+
+
 def test_ImplicitQuantileNetworkDistributionLoss():
     batch_size = 3
     n_timesteps = 2
