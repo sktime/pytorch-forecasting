@@ -210,3 +210,87 @@ def test_forward_with_target_scale(sample_dataset):
 
     assert torch.equal(captured["target_scale"], batch["target_scale"])
     assert torch.allclose(prediction, captured["prediction"] + 1)
+
+
+def _forecaster_data():
+    """Two series, two continuous features, one target."""
+    rng = np.random.default_rng(0)
+    n = 60
+    frame = pd.DataFrame(
+        {
+            "series_id": np.repeat(["a", "b"], n),
+            "time_idx": np.tile(np.arange(n), 2),
+        }
+    )
+    frame["a"] = rng.normal(size=len(frame))
+    frame["b"] = rng.normal(size=len(frame))
+    frame["y"] = 2.0 * frame["a"] - 3.0 * frame["b"]
+    return frame
+
+
+def _forecaster(frame):
+    """Fit a small ``TSMixerForecaster`` on ``frame``."""
+    from lightning.pytorch import Trainer
+
+    from pytorch_forecasting.models.tsmixer._tsmixer_forecaster_v2 import (
+        TSMixerForecaster,
+    )
+
+    def as_timeseries(data):
+        return TimeSeries(
+            data,
+            time="time_idx",
+            target="y",
+            group=["series_id"],
+            num=["a", "b"],
+            known=[],
+            unknown=["a", "b"],
+        )
+
+    ts = as_timeseries(frame)
+    dm = TslibDataModule(ts, context_length=8, prediction_length=2, batch_size=8)
+    trainer = Trainer(
+        max_epochs=1,
+        accelerator="cpu",
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        deterministic=True,
+    )
+    forecaster = TSMixerForecaster(
+        d_model=8, e_layers=1, trainer=trainer, datamodule=dm
+    )
+    forecaster.fit(ts, save_ckpt=False)
+    return forecaster, as_timeseries
+
+
+def test_predict_ignores_feature_column_order():
+    """A permuted feature column order must not change the predictions."""
+    frame = _forecaster_data()
+    forecaster, as_timeseries = _forecaster(frame)
+
+    baseline = forecaster.predict(as_timeseries(frame)).data["y"].to_numpy()
+
+    permuted = frame[["series_id", "time_idx", "y", "b", "a"]]
+    reordered = forecaster.predict(as_timeseries(permuted)).data["y"].to_numpy()
+
+    np.testing.assert_allclose(reordered, baseline)
+
+
+def test_predict_rejects_unknown_feature_columns():
+    """A feature the model was not fitted on must raise, not predict."""
+    frame = _forecaster_data()
+    forecaster, _ = _forecaster(frame)
+
+    renamed = frame.rename(columns={"b": "c"})
+    other = TimeSeries(
+        renamed,
+        time="time_idx",
+        target="y",
+        group=["series_id"],
+        num=["a", "c"],
+        known=[],
+        unknown=["a", "c"],
+    )
+    with pytest.raises(ValueError, match="do not match"):
+        forecaster.predict(other)
