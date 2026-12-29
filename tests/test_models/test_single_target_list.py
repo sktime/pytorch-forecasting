@@ -120,6 +120,68 @@ def test_single_target_list_fit(model_class, model_kwargs, make_loss):
     assert any(not torch.equal(b, p) for b, p in zip(before, model.parameters()))
 
 
+@pytest.mark.parametrize(
+    "model_class, model_kwargs",
+    [
+        pytest.param(TemporalFusionTransformer, TFT_KWARGS, id="tft"),
+        pytest.param(RecurrentNetwork, dict(hidden_size=4), id="rnn"),
+        pytest.param(DecoderMLP, dict(hidden_size=4), id="mlp"),
+        pytest.param(NHiTS, dict(hidden_size=8), id="nhits"),
+        pytest.param(TiDEModel, dict(hidden_size=4), id="tide"),
+    ],
+)
+@pytest.mark.parametrize("container", [list, tuple])
+def test_single_target_list_with_list_of_losses(model_class, model_kwargs, container):
+    """A list of losses is converted to a ``MultiLoss`` with the same metrics."""
+    dataset = _make_dataset(["value"])
+    model = _make_model(model_class, dataset, model_kwargs, container([MAE()]))
+    assert isinstance(model.loss, MultiLoss)
+    assert [type(metric) for metric in model.loss.metrics] == [MAE]
+
+    x, y = next(iter(dataset.to_dataloader(train=False, batch_size=4)))
+    prediction = model(x)["prediction"]
+    assert [p.shape for p in prediction] == [(4, 2, 1)]
+    assert torch.isfinite(model.loss(prediction, y))
+
+
+@pytest.mark.parametrize(
+    "make_loss, output_size",
+    [
+        pytest.param(MAE, 1, id="point"),
+        pytest.param(lambda: QuantileLoss(QUANTILES), len(QUANTILES), id="quantiles"),
+    ],
+)
+@pytest.mark.parametrize(
+    "model_class, model_kwargs",
+    [
+        pytest.param(TemporalFusionTransformer, TFT_KWARGS, id="tft"),
+        pytest.param(DecoderMLP, dict(hidden_size=4), id="mlp"),
+    ],
+)
+def test_single_target_list_with_integer_output_size(
+    model_class, model_kwargs, make_loss, output_size
+):
+    """An integer as output size gives the same model as for a string target."""
+    outputs, parameters = {}, {}
+    for target, loss in [
+        ("value", make_loss()),
+        (["value"], MultiLoss([make_loss()])),
+    ]:
+        dataset = _make_dataset(target)
+        model = _make_model(
+            model_class, dataset, dict(output_size=output_size, **model_kwargs), loss
+        )
+        x, _ = next(iter(dataset.to_dataloader(train=False, batch_size=4)))
+        with torch.no_grad():
+            outputs[type(target)] = model(x)["prediction"]
+        parameters[type(target)] = [name for name, _ in model.named_parameters()]
+
+    assert len(outputs[list]) == 1
+    torch.testing.assert_close(outputs[list][0], outputs[str])
+    # weights of existing checkpoints can be loaded
+    assert parameters[list] == parameters[str]
+
+
 def test_single_target_list_keeps_multi_loss():
     """An explicit ``MultiLoss`` is kept and determines the output size."""
     loss = MultiLoss([QuantileLoss(QUANTILES)])
