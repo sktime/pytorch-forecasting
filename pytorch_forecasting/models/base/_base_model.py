@@ -36,6 +36,7 @@ from pytorch_forecasting.data.encoders import (
     GroupNormalizer,
     MultiNormalizer,
     NaNLabelEncoder,
+    TorchNormalizer,
 )
 from pytorch_forecasting.metrics import (
     MAE,
@@ -2072,6 +2073,32 @@ class BaseModelWithCovariates(BaseModel):
         )
         return input_vectors
 
+    def _is_unscaled_real(self, name: str) -> bool:
+        """
+        If continuous variable is passed to the network without being scaled.
+
+        Args:
+            name (str): name of variable
+
+        Returns:
+            bool: if values of variable are not normalized
+        """
+        dataset_parameters = getattr(self, "dataset_parameters", None)
+        if dataset_parameters is None:
+            return False
+        targets = to_list(dataset_parameters["target"])
+        if name in targets:
+            scaler = self.output_transformer
+            if isinstance(scaler, MultiNormalizer):
+                scaler = scaler.normalizers[targets.index(name)]
+            return (
+                isinstance(scaler, TorchNormalizer)
+                and not isinstance(scaler, GroupNormalizer | EncoderNormalizer)
+                and scaler.method == "identity"
+            )
+        scalers = dataset_parameters.get("scalers") or {}
+        return name in scalers and scalers[name] is None
+
     def calculate_prediction_actual_by_variable(
         self,
         x: dict[str, torch.Tensor],
@@ -2083,6 +2110,8 @@ class BaseModelWithCovariates(BaseModel):
     ) -> dict[str, dict[str, torch.Tensor]]:
         """
         Calculate predictions and actuals by variable averaged by ``bins`` bins spanning from ``-std`` to ``+std``
+
+        Continuous variables without scaler are standard scaled with their mean and standard deviation in ``x``.
 
         Args:
             x: input as ``forward()``
@@ -2127,9 +2156,18 @@ class BaseModelWithCovariates(BaseModel):
             reduction = "sum"
         # continuous variables
         reals = x["decoder_cont"]
+        scaling = {}  # mean and standard deviation of variables without scaler
         for idx, name in enumerate(self.hparams.x_reals):
+            values = reals[..., idx][mask]
+            if self._is_unscaled_real(name):
+                center = values.mean()
+                scale = values.std(unbiased=False)
+                if scale == 0:  # constant variable
+                    scale = torch.ones_like(scale)
+                values = (values - center) / scale
+                scaling[name] = (center.item(), scale.item())
             averages_actual[name], support[name] = groupby_apply(
-                (reals[..., idx][mask] * positive_bins / std)
+                (values * positive_bins / std)
                 .round()
                 .clamp(-positive_bins, positive_bins)
                 .long()
@@ -2140,7 +2178,7 @@ class BaseModelWithCovariates(BaseModel):
                 return_histogram=True,
             )
             averages_prediction[name], _ = groupby_apply(
-                (reals[..., idx][mask] * positive_bins / std)
+                (values * positive_bins / std)
                 .round()
                 .clamp(-positive_bins, positive_bins)
                 .long()
@@ -2197,6 +2235,7 @@ class BaseModelWithCovariates(BaseModel):
             "support": support,
             "average": {"actual": averages_actual, "prediction": averages_prediction},
             "std": std,
+            "scaling": scaling,
         }
 
     def plot_prediction_actual_by_variable(
@@ -2282,9 +2321,14 @@ class BaseModelWithCovariates(BaseModel):
                 else:
                     scaler = self.dataset_parameters["scalers"][name]
                 x = np.linspace(-data["std"], data["std"], bins)
+                if name in data.get("scaling", {}):
+                    center, scale = data["scaling"][name]
+                    x = x * scale + center
                 # reversing normalization for group normalizer
                 # is not possible without sample level information
-                if not isinstance(scaler, GroupNormalizer | EncoderNormalizer):
+                if scaler is not None and not isinstance(
+                    scaler, GroupNormalizer | EncoderNormalizer
+                ):
                     x = scaler.inverse_transform(x.reshape(-1, 1)).reshape(-1)
                     ax.set_xlabel(f"Normalized {name}")
 
