@@ -19,6 +19,7 @@ from pytorch_forecasting.metrics import (
     RMSE,
     SMAPE,
     MultiHorizonMetric,
+    MultiLoss,
     QuantileLoss,
 )
 from pytorch_forecasting.models.base import BaseModelWithCovariates
@@ -500,7 +501,7 @@ class TemporalFusionTransformer(BaseModelWithCovariates):
             self.hparams.hidden_size, dropout=None, trainable_add=False
         )
 
-        if self.n_targets > 1:  # if to run with multiple targets
+        if isinstance(self.loss, MultiLoss):  # if to run with multiple targets
             self.output_layer = nn.ModuleList(
                 [
                     nn.Linear(self.hparams.hidden_size, output_size)
@@ -739,7 +740,7 @@ class TemporalFusionTransformer(BaseModelWithCovariates):
         # despite the LSTM output contains
         # a skip from the variable selection network)
         output = self.pre_output_gate_norm(output, lstm_output[:, max_encoder_length:])
-        if self.n_targets > 1:  # if to use multi-target architecture
+        if isinstance(self.loss, MultiLoss):  # if to use multi-target architecture
             output = [output_layer(output) for output_layer in self.output_layer]
         else:
             output = self.output_layer(output)

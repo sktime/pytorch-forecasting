@@ -688,7 +688,7 @@ class BaseModel(InitialParameterRepresenterMixIn, LightningModule, TupleOutputMi
         if default_loss is None:
             default_loss = MAE()
         loss = kwargs.get("loss", default_loss)
-        if n_targets > 1:  # try to infer number of output sizes
+        if dataset.multi_target:  # try to infer number of output sizes
             if not isinstance(loss, MultiLoss):
                 loss = MultiLoss([deepcopy(loss)] * n_targets)
                 new_kwargs["loss"] = loss
