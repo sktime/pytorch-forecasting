@@ -188,8 +188,23 @@ class NBeatsX_v2(BaseModel):
             prog_bar=True,
             batch_size=target.size(0),
         )
-        self.log_metrics(out["prediction"], y, prefix=stage, encoder_target=target)
+        self._log_metrics_with_history(out["prediction"], y, stage, target)
         return loss
+
+    def _log_metrics_with_history(self, prediction, target, stage, encoder_target):
+        """Log NBEATSx metrics with the history required by MASE."""
+        for metric in self.logging_metrics:
+            kwargs = (
+                {"encoder_target": encoder_target} if isinstance(metric, MASE) else {}
+            )
+            self.log(
+                f"{stage}_{type(metric).__name__}",
+                metric(prediction, target, **kwargs),
+                on_step=False,
+                on_epoch=True,
+                prog_bar=True,
+                logger=True,
+            )
 
     def training_step(self, batch, batch_idx):
         """Compute the training objective."""

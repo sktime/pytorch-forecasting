@@ -5,7 +5,9 @@ from pathlib import Path
 from lightning.pytorch import Trainer
 from torch import nn
 from torch.optim import Optimizer
+from torch.utils.data import DataLoader
 
+from pytorch_forecasting.data import TimeSeries
 from pytorch_forecasting.data.data_module import EncoderDecoderTimeSeriesDataModule
 from pytorch_forecasting.models.base._base_forecaster import BaseForecaster
 from pytorch_forecasting.models.nbeats._nbeatsx_v2 import NBeatsX_v2
@@ -133,6 +135,22 @@ class NBeatsXForecaster(BaseForecaster):
         if self.datamodule_ is not None:
             params["schema"] = dict(self.datamodule_.time_series_metadata)
         return params
+
+    def _load_dataloader(self, data: TimeSeries) -> DataLoader:
+        """Keep prediction windows with a full observed encoder history."""
+        dataloader = super()._load_dataloader(data)
+        dataset = dataloader.dataset
+        # Prediction output uses these same windows to label rows.
+        dataset.windows[:] = [
+            (series_idx, start, encoder_length, prediction_length)
+            for series_idx, start, encoder_length, prediction_length in dataset.windows
+            if dataset.preprocessed_data[series_idx]["time_mask"][
+                start : start + encoder_length
+            ].all()
+        ]
+        if not dataset.windows:
+            raise ValueError("NBeatsX requires an observed encoder history to predict")
+        return dataloader
 
     @classmethod
     def get_test_train_params(cls):
