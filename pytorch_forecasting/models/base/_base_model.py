@@ -688,8 +688,13 @@ class BaseModel(InitialParameterRepresenterMixIn, LightningModule, TupleOutputMi
         if default_loss is None:
             default_loss = MAE()
         loss = kwargs.get("loss", default_loss)
-        if n_targets > 1:  # try to infer number of output sizes
-            if not isinstance(loss, MultiLoss):
+        if dataset.multi_target:  # try to infer number of output sizes
+            if isinstance(loss, tuple | list):  # one loss for each target
+                loss = MultiLoss(
+                    [coerce_to_pytorch_forecasting_metric(l) for l in loss]
+                )
+                new_kwargs["loss"] = loss
+            elif not isinstance(loss, MultiLoss):
                 loss = MultiLoss([deepcopy(loss)] * n_targets)
                 new_kwargs["loss"] = loss
             if isinstance(loss, MultiLoss) and "output_size" not in kwargs:

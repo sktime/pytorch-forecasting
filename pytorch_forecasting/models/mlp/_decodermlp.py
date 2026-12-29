@@ -16,6 +16,7 @@ from pytorch_forecasting.metrics import (
     RMSE,
     SMAPE,
     MultiHorizonMetric,
+    MultiLoss,
     QuantileLoss,
 )
 from pytorch_forecasting.models.base import BaseModelWithCovariates
@@ -254,7 +255,7 @@ class DecoderMLP(BaseModelWithCovariates):
         )
 
         # cut prediction into pieces for multiple targets
-        if self.n_targets > 1:
+        if isinstance(self.loss, MultiLoss):
             prediction = torch.split(prediction, self.hparams.output_size, dim=-1)
 
         # We need to return a dictionary that at least contains the prediction
