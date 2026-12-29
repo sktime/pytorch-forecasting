@@ -1159,3 +1159,162 @@ def test_checkpoint_saves_transforms_for_last_and_best_k_models(
         loaded = TFTForecaster(ckpt_path=ckpt)
         preds = loaded.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
         assert preds.metadata.is_prediction
+
+
+def test_checkpoint_save_top_k_all_saves_transforms_per_epoch(
+    sample_pandas_data_for_test, tmp_path
+):
+    """With monitor=None and save_top_k=-1, every epoch checkpoint gets transforms."""
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    dm = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+        max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+        batch_size=BATCH_SIZE_TEST,
+        target_normalizer="auto",
+        train_val_test_split=(0.7, 0.3),
+    )
+    forecaster = TFTForecaster(
+        hidden_size=HIDDEN_SIZE_TEST,
+        attention_head_size=ATTENTION_HEAD_SIZE_TEST,
+        dropout=DROPOUT_TEST,
+        datamodule=dm,
+    )
+    trainer = Trainer(
+        max_epochs=2,
+        limit_train_batches=1,
+        limit_val_batches=1,
+        enable_checkpointing=True,
+        **TRAINER_KWARGS_TEST,
+    )
+    forecaster.fit(
+        data,
+        trainer=trainer,
+        save_ckpt=True,
+        ckpt_dir=tmp_path / "ckpt",
+        ckpt_kwargs={"monitor": None, "save_top_k": -1},
+    )
+
+    ckpt_files = sorted((tmp_path / "ckpt").glob("*.ckpt"))
+    assert len(ckpt_files) == 2
+
+    for ckpt in ckpt_files:
+        assert ckpt.with_name(f"{ckpt.stem}_transforms.pkl").exists()
+        assert ckpt.with_name(f"{ckpt.stem}_model_cfg.pkl").exists()
+        assert ckpt.with_name(f"{ckpt.stem}_datamodule_cfg.pkl").exists()
+        assert ckpt.with_name(f"{ckpt.stem}_metadata.pkl").exists()
+
+    # Load the earlier epoch checkpoint and verify fitted transforms are restored.
+    earlier_ckpt = ckpt_files[0]
+    loaded_earlier = TFTForecaster(ckpt_path=earlier_ckpt)
+    restored_dm = loaded_earlier._restore_checkpoint_datamodule(data)
+    assert restored_dm._target_normalizer_fitted is True
+    preds = loaded_earlier.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+    assert preds.metadata.is_prediction
+
+
+def test_checkpoint_does_not_load_stale_legacy_transforms_when_sidecars_exist(
+    forecaster_for_test, sample_pandas_data_for_test, tmp_path
+):
+    """A stale legacy transforms.pkl must not be used if sidecars exist in dir."""
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    ckpt_dir = tmp_path / "shared"
+    first_ckpt = _fit_checkpoint_forecaster(
+        forecaster_for_test, data, ckpt_dir, filename="first"
+    )
+    shifted_data = _make_forecaster_data(sample_pandas_data_for_test, offset=1000.0)
+    second_ckpt = _fit_checkpoint_forecaster(
+        forecaster_for_test, shifted_data, ckpt_dir, filename="second"
+    )
+
+    # Simulate a stale legacy transforms.pkl alongside checkpoint-specific sidecars,
+    # while first_ckpt's own transforms sidecar is missing.
+    second_transforms = second_ckpt.with_name(f"{second_ckpt.stem}_transforms.pkl")
+    (ckpt_dir / "transforms.pkl").write_bytes(second_transforms.read_bytes())
+    first_ckpt.with_name(f"{first_ckpt.stem}_transforms.pkl").unlink()
+
+    loaded_first = TFTForecaster(ckpt_path=first_ckpt)
+    with pytest.raises(RuntimeError, match="transforms.pkl"):
+        loaded_first.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+
+
+def test_shared_ckpt_dir_preserves_per_checkpoint_configs_and_metadata(
+    sample_pandas_data_for_test, tmp_path
+):
+    """Two fits in the same ckpt_dir must keep separate config and metadata files."""
+    ckpt_dir = tmp_path / "shared"
+
+    data_a = _make_forecaster_data(
+        sample_pandas_data_for_test,
+        num=("enc_cont1", "dec_known_cont", "static_cont_feat"),
+    )
+    dm_a = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+        max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+        batch_size=BATCH_SIZE_TEST,
+        target_normalizer="auto",
+        train_val_test_split=(0.7, 0.3),
+    )
+    forecaster_a = TFTForecaster(
+        hidden_size=4,
+        attention_head_size=1,
+        dropout=DROPOUT_TEST,
+        datamodule=dm_a,
+    )
+    ckpt_a = _fit_checkpoint_forecaster(
+        forecaster_a, data_a, ckpt_dir, filename="fit_a"
+    )
+
+    data_b = _make_forecaster_data(
+        sample_pandas_data_for_test, num=("enc_cont1", "dec_known_cont")
+    )
+    dm_b = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=MAX_ENCODER_LENGTH_TEST,
+        max_prediction_length=MAX_PREDICTION_LENGTH_TEST,
+        batch_size=BATCH_SIZE_TEST,
+        target_normalizer="auto",
+        train_val_test_split=(0.7, 0.3),
+    )
+    forecaster_b = TFTForecaster(
+        hidden_size=8,
+        attention_head_size=2,
+        dropout=DROPOUT_TEST,
+        datamodule=dm_b,
+    )
+    ckpt_b = _fit_checkpoint_forecaster(
+        forecaster_b, data_b, ckpt_dir, filename="fit_b"
+    )
+
+    with open(ckpt_a.with_name(f"{ckpt_a.stem}_model_cfg.pkl"), "rb") as f:
+        cfg_a = pickle.load(f)  # noqa: S301
+    with open(ckpt_b.with_name(f"{ckpt_b.stem}_model_cfg.pkl"), "rb") as f:
+        cfg_b = pickle.load(f)  # noqa: S301
+    assert cfg_a["hidden_size"] == 4
+    assert cfg_b["hidden_size"] == 8
+
+    loaded_a = TFTForecaster(ckpt_path=ckpt_a)
+    assert loaded_a.model.hidden_size == 4
+    assert loaded_a.predict(
+        data_a, trainer=Trainer(**TRAINER_KWARGS_TEST)
+    ).metadata.is_prediction
+
+    loaded_b = TFTForecaster(ckpt_path=ckpt_b)
+    assert loaded_b.model.hidden_size == 8
+    assert loaded_b.predict(
+        data_b, trainer=Trainer(**TRAINER_KWARGS_TEST)
+    ).metadata.is_prediction
+
+
+def test_legacy_checkpoint_config_fallback(
+    forecaster_for_test, sample_pandas_data_for_test, tmp_path
+):
+    """Legacy checkpoints without per-checkpoint configs still load via fallback."""
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    ckpt_path = _fit_checkpoint_forecaster(
+        forecaster_for_test, data, tmp_path / "legacy"
+    )
+    for suffix in ("model_cfg.pkl", "datamodule_cfg.pkl", "metadata.pkl"):
+        ckpt_path.with_name(f"{ckpt_path.stem}_{suffix}").unlink()
+
+    loaded = TFTForecaster(ckpt_path=ckpt_path)
+    preds = loaded.predict(data, trainer=Trainer(**TRAINER_KWARGS_TEST))
+    assert preds.metadata.is_prediction

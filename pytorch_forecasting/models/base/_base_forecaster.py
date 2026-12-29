@@ -15,6 +15,19 @@ from pytorch_forecasting.data import TimeSeries
 from pytorch_forecasting.models.base._base_object import _BasePtObject_v2
 
 
+class _ArtifactModelCheckpoint(ModelCheckpoint):
+    """ModelCheckpoint that writes per-checkpoint forecaster artifacts on save."""
+
+    def __init__(self, save_fn, **kwargs):
+        super().__init__(**kwargs)
+        self._save_fn = save_fn
+
+    def _save_checkpoint(self, trainer: Trainer, filepath: str) -> None:
+        super()._save_checkpoint(trainer, filepath)
+        if trainer.is_global_zero:
+            self._save_fn(Path(filepath))
+
+
 def _clone_trainer(trainer: Trainer) -> Trainer:
     """Return a new ``Trainer`` configured like ``trainer``."""
     kwargs = {
@@ -90,7 +103,15 @@ class BaseForecaster(_BasePtObject_v2):
         """
         if config is None:
             if ckpt_path and auto_file_name:
-                path = Path(ckpt_path).parent / auto_file_name
+                checkpoint = Path(ckpt_path)
+                if checkpoint.name:
+                    checkpoint_specific = checkpoint.with_name(
+                        f"{checkpoint.stem}_{auto_file_name}"
+                    )
+                    if checkpoint_specific.exists():
+                        with open(checkpoint_specific, "rb") as f:
+                            return pickle.load(f)  # noqa : S301
+                path = checkpoint.parent / auto_file_name
                 if path.exists():
                     with open(path, "rb") as f:
                         return pickle.load(f)  # noqa : S301
@@ -119,21 +140,29 @@ class BaseForecaster(_BasePtObject_v2):
 
     @staticmethod
     def _load_checkpoint_transforms(ckpt_path: str | Path | None) -> dict:
-        """Load checkpoint-specific transforms, falling back to the legacy file."""
+        """Load checkpoint-specific transforms, falling back to legacy if safe."""
         if ckpt_path is None:
             return {}
 
         checkpoint = Path(ckpt_path)
-        transforms_path = checkpoint.parent / "transforms.pkl"
         if checkpoint.name:
             checkpoint_transforms = checkpoint.with_name(
                 f"{checkpoint.stem}_transforms.pkl"
             )
             if checkpoint_transforms.exists():
-                transforms_path = checkpoint_transforms
-        if not transforms_path.exists():
+                return BaseForecaster._load_config(checkpoint_transforms)
+
+        # Do not silently fall back to a shared legacy transforms.pkl if
+        # checkpoint-specific artifacts exist in the directory (another fit's
+        # stale transforms.pkl could belong to a different fit).
+        has_sidecars = any(checkpoint.parent.glob("*_transforms.pkl"))
+        if has_sidecars:
             return {}
-        return BaseForecaster._load_config(transforms_path)
+
+        legacy_path = checkpoint.parent / "transforms.pkl"
+        if not legacy_path.exists():
+            return {}
+        return BaseForecaster._load_config(legacy_path)
 
     @classmethod
     def get_cls(cls):
@@ -307,21 +336,47 @@ class BaseForecaster(_BasePtObject_v2):
         dm.setup(stage="predict")
         return dm
 
-    def _save_artifact(self, output_dir: Path, checkpoint_path: Path | None = None):
+    def _save_artifact(
+        self,
+        output_dir: Path,
+        checkpoint_path: Path | None = None,
+        datamodule: LightningDataModule | None = None,
+    ):
         """Save all configuration artifacts."""
         output_dir.mkdir(parents=True, exist_ok=True)
+        dm = datamodule if datamodule is not None else self.datamodule_
+        if dm is not None:
+            if hasattr(dm, "_init_kwargs"):
+                dm_cfg = dm._init_kwargs
+            else:
+                dm_cfg = dict(getattr(dm, "hparams", {}))
+        else:
+            dm_cfg = self.datamodule_cfg
 
-        with open(output_dir / "datamodule_cfg.pkl", "wb") as f:
-            pickle.dump(self.datamodule_cfg, f)
+        prefix = (
+            f"{checkpoint_path.stem}_"
+            if checkpoint_path is not None and checkpoint_path.name
+            else ""
+        )
 
-        with open(output_dir / "model_cfg.pkl", "wb") as f:
-            pickle.dump(self.model_cfg, f)
+        for filename, payload in (
+            ("datamodule_cfg.pkl", dm_cfg),
+            ("model_cfg.pkl", self.model_cfg),
+        ):
+            if prefix:
+                with open(output_dir / f"{prefix}{filename}", "wb") as f:
+                    pickle.dump(payload, f)
+            with open(output_dir / filename, "wb") as f:
+                pickle.dump(payload, f)
 
-        if self.datamodule_ is not None and hasattr(self.datamodule_, "metadata"):
+        if dm is not None and hasattr(dm, "metadata"):
+            if prefix:
+                with open(output_dir / f"{prefix}metadata.pkl", "wb") as f:
+                    pickle.dump(dm.metadata, f)
             with open(output_dir / "metadata.pkl", "wb") as f:
-                pickle.dump(self.datamodule_.metadata, f)
+                pickle.dump(dm.metadata, f)
 
-        if self.datamodule_ is not None:
+        if dm is not None:
             transforms = {}
             for attr in (
                 "_target_normalizer",
@@ -330,12 +385,12 @@ class BaseForecaster(_BasePtObject_v2):
                 "_feature_scalers_fitted",
                 "time_series_metadata",
             ):
-                if hasattr(self.datamodule_, attr):
-                    transforms[attr] = getattr(self.datamodule_, attr)
+                if hasattr(dm, attr):
+                    transforms[attr] = getattr(dm, attr)
             if transforms:
                 transforms_path = (
-                    checkpoint_path.with_name(f"{checkpoint_path.stem}_transforms.pkl")
-                    if checkpoint_path is not None and checkpoint_path.name
+                    output_dir / f"{prefix}transforms.pkl"
+                    if prefix
                     else output_dir / "transforms.pkl"
                 )
                 with open(transforms_path, "wb") as f:
@@ -404,7 +459,12 @@ class BaseForecaster(_BasePtObject_v2):
             }
             if ckpt_kwargs:
                 default_ckpt_kwargs.update(ckpt_kwargs)
-            checkpoint_cb = ModelCheckpoint(**default_ckpt_kwargs)
+            checkpoint_cb = _ArtifactModelCheckpoint(
+                save_fn=lambda ckpt: self._save_artifact(
+                    ckpt.parent, ckpt, datamodule=datamodule
+                ),
+                **default_ckpt_kwargs,
+            )
             trainer_.callbacks.append(checkpoint_cb)
 
         trainer_.fit(model, datamodule=datamodule, **trainer_fit_kwargs)
@@ -416,17 +476,6 @@ class BaseForecaster(_BasePtObject_v2):
         self._is_fitted = True
         if save_ckpt and checkpoint_cb:
             best_model_path = Path(checkpoint_cb.best_model_path)
-            retained_paths: list[Path] = [best_model_path]
-            for extra in (
-                getattr(checkpoint_cb, "last_model_path", ""),
-                *getattr(checkpoint_cb, "best_k_models", {}).keys(),
-            ):
-                if extra:
-                    extra_path = Path(extra)
-                    if extra_path not in retained_paths:
-                        retained_paths.append(extra_path)
-            for ckpt in retained_paths:
-                self._save_artifact(ckpt.parent, ckpt)
             print(f"Artifacts saved in: {best_model_path.parent}")
             return best_model_path
         return None
