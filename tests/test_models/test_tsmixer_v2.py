@@ -294,3 +294,36 @@ def test_predict_rejects_unknown_feature_columns():
     )
     with pytest.raises(ValueError, match="do not match"):
         forecaster.predict(other)
+
+
+def test_align_features_to_fitted_handles_future_frame():
+    """The helper reorders a future frame too, and passes data through when the
+    fitted datamodule carries no training data."""
+    from types import SimpleNamespace
+
+    from pytorch_forecasting.models.base._base_forecaster import (
+        _align_features_to_fitted,
+    )
+
+    frame = _forecaster_data()
+    swapped = frame[["series_id", "time_idx", "y", "b", "a"]]
+    future = frame[["series_id", "time_idx", "b", "a"]]
+    data = TimeSeries(
+        swapped,
+        data_future=future,
+        time="time_idx",
+        target="y",
+        group=["series_id"],
+        num=["a", "b"],
+        known=["a", "b"],
+        unknown=[],
+    )
+
+    fitted = SimpleNamespace(time_series=SimpleNamespace(feature_cols=["a", "b"]))
+    aligned = _align_features_to_fitted(data, fitted)
+
+    assert list(aligned.feature_cols) == ["a", "b"]
+    assert list(aligned.data.columns)[-2:] == ["a", "b"]
+    assert list(aligned.data_future.columns)[-2:] == ["a", "b"]
+
+    assert _align_features_to_fitted(data, SimpleNamespace()) is data
