@@ -1,6 +1,6 @@
 """Tests for pytorch_forecasting.models.base._base_object."""
 
-from pytorch_forecasting.models.base._base_object import _BasePtForecaster_Common
+from pytorch_forecasting.models.base._base_object import _BasePtObject_common
 
 
 class _DummyModel:
@@ -8,7 +8,7 @@ class _DummyModel:
         self.x = x
 
 
-class _DummyPkg(_BasePtForecaster_Common):
+class _DummyPkg(_BasePtObject_common):
     @classmethod
     def get_cls(cls):
         return _DummyModel
@@ -18,7 +18,7 @@ class _DummyPkg(_BasePtForecaster_Common):
         return {"x": 7}
 
 
-def test_base_pt_forecaster_common_helpers_use_get_cls():
+def test_base_pt_object_common_helpers_use_get_cls():
     """Helper methods should instantiate via ``get_cls``."""
     obj = _DummyPkg.create_test_instance()
     objs, names = _DummyPkg.create_test_instances_and_names()
