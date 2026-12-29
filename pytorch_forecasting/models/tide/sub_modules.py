@@ -70,6 +70,7 @@ class _TideModule(nn.Module):
         use_layer_norm: bool,
         dropout: float,
         temporal_hidden_size_future: int,
+        output_size: list[int] | None = None,
     ):
         """PyTorch module implementing the TiDE architecture.
 
@@ -79,7 +80,7 @@ class _TideModule(nn.Module):
             The total number of input features, including the target
             and optional covariates.
         output_dim
-            The number of output features in the target.
+            The number of targets.
         future_cov_dim
             The number of covariates available for the future time steps.
         static_cov_dim
@@ -103,6 +104,9 @@ class _TideModule(nn.Module):
             Indicates whether to apply layer normalization in the Residual Blocks.
         dropout
             The dropout rate.
+        output_size
+            The number of outputs for each target, e.g. the number of quantiles.
+            Defaults to one output for each target.
 
         Inputs
         ------
@@ -114,12 +118,14 @@ class _TideModule(nn.Module):
         Outputs
         -------
         y
-            A Tensor with dimensions (batch_size, output_chunk_length, output_dim)
-            epresenting the model's output.
+            A Tensor with dimensions
+            (batch_size, output_chunk_length, sum(output_size))
+            representing the model's output.
         """
         super().__init__()
 
         self.output_dim = output_dim
+        self.output_size = output_size or [1] * output_dim
         self.future_cov_dim = future_cov_dim
         self.static_cov_dim = static_cov_dim
         self.output_chunk_length = output_chunk_length
@@ -212,7 +218,7 @@ class _TideModule(nn.Module):
 
         self.temporal_decoder = _ResidualBlock(
             input_dim=decoder_input_dim,
-            output_dim=output_dim,
+            output_dim=sum(self.output_size),
             hidden_size=temporal_decoder_hidden,
             use_layer_norm=use_layer_norm,
             dropout=dropout,
@@ -237,7 +243,8 @@ class _TideModule(nn.Module):
         Returns
         -------
         torch.Tensor
-            The output Tensor of shape (batch_size, output_chunk_length, output_dim)
+            The output Tensor of shape
+            (batch_size, output_chunk_length, sum(output_size))
         """
 
         # x has shape (batch_size, input_chunk_length, input_dim)
@@ -305,10 +312,14 @@ class _TideModule(nn.Module):
         # the input time steps and not across the output time steps
         skip = self.lookback_skip(x_lookback.transpose(1, 2)).transpose(1, 2)
 
-        # add skip connection
-        y = temporal_decoded + skip.reshape_as(
-            temporal_decoded
-        )  # skip.view(temporal_decoded.shape)
-
-        y = y.view(-1, self.output_chunk_length, self.output_dim)
-        return y
+        # add skip connection, all outputs of a target share its lookback
+        skip = torch.cat(
+            [
+                target_skip.expand(-1, -1, size)
+                for target_skip, size in zip(
+                    skip.split(1, dim=-1), self.output_size, strict=True
+                )
+            ],
+            dim=-1,
+        )
+        return temporal_decoded + skip
