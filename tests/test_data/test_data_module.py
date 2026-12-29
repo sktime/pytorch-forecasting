@@ -10,7 +10,10 @@ from sklearn.preprocessing import (
 import torch
 
 from pytorch_forecasting import GroupNormalizer, MultiNormalizer, NaNLabelEncoder
-from pytorch_forecasting.data.data_module import EncoderDecoderTimeSeriesDataModule
+from pytorch_forecasting.data.data_module import (
+    EncoderDecoderTimeSeriesDataModule,
+    TslibDataModule,
+)
 from pytorch_forecasting.data.encoders import EncoderNormalizer, TorchNormalizer
 from pytorch_forecasting.data.timeseries import TimeSeries
 
@@ -872,3 +875,39 @@ def test_data_less_module_becomes_usable_with_data():
     assert x["encoder_cont"].shape[0] == 4
     assert x["encoder_cont"].shape[1] == 10
     assert x["decoder_cont"].shape[1] == 5
+
+
+@pytest.mark.parametrize("seq_length", [20, 35])
+@pytest.mark.parametrize("multi_target", [False, True])
+def test_tslib_preprocess_data_length(seq_length, multi_target):
+    """TslibDataModule._preprocess_data records the sequence length, not key count."""
+    data = {
+        "group": np.zeros(seq_length, dtype=int),
+        "time": pd.date_range("2020-01-01", periods=seq_length),
+        "target1": np.arange(seq_length, dtype=float),
+        "feature1": np.arange(seq_length, dtype=float),
+    }
+    target = "target1"
+    if multi_target:
+        data["target2"] = np.arange(seq_length, dtype=float) * 2.0
+        target = ["target1", "target2"]
+
+    ts = TimeSeries(
+        data=pd.DataFrame(data),
+        time="time",
+        target=target,
+        group=["group"],
+        num=["feature1"],
+    )
+    dm = TslibDataModule(
+        time_series=ts,
+        context_length=5,
+        prediction_length=3,
+        batch_size=2,
+    )
+    dm.setup("fit")
+    processed = dm._preprocess_data(0)
+
+    assert processed["length"] == seq_length
+    assert processed["length"] == len(processed["target"])
+    assert processed["length"] == len(processed["timestep"])
