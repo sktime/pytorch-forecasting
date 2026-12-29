@@ -114,7 +114,13 @@ def _check_fractions(value, name, lengths=(2, 3)):
             raise TypeError(
                 f"`{name}` entries must be real numbers, got {type(fraction).__name__}."
             )
-        if not isinstance(fraction, numbers.Rational) and not math.isfinite(fraction):
+        if isinstance(fraction, np.floating):
+            is_finite = bool(np.isfinite(fraction))
+        elif isinstance(fraction, numbers.Rational):
+            is_finite = True
+        else:
+            is_finite = math.isfinite(fraction)
+        if not is_finite:
             raise ValueError(f"`{name}` entries must be finite numbers, got {value!r}.")
     if any(fraction < 0 for fraction in value):
         wanted = " or ".join(str(length) for length in lengths)

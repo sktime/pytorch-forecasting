@@ -85,6 +85,7 @@ def test_check_within_rejects_invalid(value, allow_none, exc_type):
         [0.6, 0.2, 0.2],
         (0.5, 0.2),
         (np.float64(0.8), np.float64(0.2)),
+        (np.longdouble(0.8), np.longdouble(0.2)),
     ],
 )
 def test_check_fractions_accepts_valid(value):
