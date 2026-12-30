@@ -82,23 +82,30 @@ def _align_features_to_fitted(
 
     others = [col for col in data.data.columns if col not in present]
     frame = data.data[others + expected]
+
     future = data.data_future
     if future is not None:
-        future_others = [col for col in future.columns if col not in present]
-        future = future[future_others + expected]
+        # a future frame may leave out unknown features, so only the fitted
+        # features that it actually carries are moved into the fitted order
+        future_features = [col for col in expected if col in future.columns]
+        future_others = [col for col in future.columns if col not in future_features]
+        future = future[future_others + future_features]
 
+    # pass the resolved roles, not the arguments: when the caller omitted
+    # ``target`` (or any other role), the rebuilt frame would otherwise infer
+    # it again, from the new column order, and could resolve a different one
     return TimeSeries(
         frame,
         data_future=future,
-        time=data.time,
-        target=data.target,
-        group=data.group,
+        time=data._time,
+        target=data._target,
+        group=data._group,
         weight=data.weight,
-        num=data.num,
-        cat=data.cat,
-        known=data.known,
-        unknown=data.unknown,
-        static=data.static,
+        num=data._num,
+        cat=data._cat,
+        known=data._known,
+        unknown=data._unknown,
+        static=data._static,
     )
 
 
