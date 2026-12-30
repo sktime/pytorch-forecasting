@@ -3,8 +3,10 @@ Implementations of flexible GRU and LSTM that can handle sequences of length 0.
 """
 
 from abc import ABC, abstractmethod
-from contextlib import nullcontext
+from contextlib import contextmanager
+import re
 import sys
+import threading
 from typing import Union
 
 import torch
@@ -13,18 +15,32 @@ from torch.nn.utils import rnn
 
 HiddenState = tuple[torch.Tensor, torch.Tensor] | torch.Tensor
 
+_MKLDNN_LOCK = threading.RLock()
 
+
+def _torch_version_at_least(major: int, minor: int) -> bool:
+    """Return whether the running PyTorch version is at least (major, minor)."""
+    match = re.match(r"(\d+)\.(\d+)", torch.__version__.split("+", 1)[0])
+    if match is None:
+        return False
+    return (int(match.group(1)), int(match.group(2))) >= (major, minor)
+
+
+@contextmanager
 def _mkldnn_context(rnn_instance):
     """Disable MKLDNN for the PyTorch 2.16 macOS no-grad LSTM regression."""
     if (
         isinstance(rnn_instance, nn.LSTM)
         and sys.platform == "darwin"
         and not torch.is_grad_enabled()
+        and _torch_version_at_least(2, 16)
     ):
-        version = torch.__version__.split("+", 1)[0].split(".")
-        if tuple(int(v) for v in version[:2]) >= (2, 16):
-            return torch.backends.mkldnn.flags(enabled=False)
-    return nullcontext()
+        # torch.backends.mkldnn.flags mutates process-wide state, so serialize
+        # overlapping scopes to keep restoration correct across threads.
+        with _MKLDNN_LOCK, torch.backends.mkldnn.flags(enabled=False):
+            yield
+    else:
+        yield
 
 
 class RNN(ABC, nn.RNNBase):

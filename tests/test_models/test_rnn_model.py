@@ -1,4 +1,3 @@
-from contextlib import nullcontext
 import pickle
 import shutil
 
@@ -148,10 +147,11 @@ def test_mkldnn_disabled_for_macos_no_grad(monkeypatch):
 
 def test_lstm_forward_uses_mkldnn_context(monkeypatch):
     calls = []
+    original = rnn_module._mkldnn_context
 
     def context(instance):
         calls.append(instance)
-        return nullcontext()
+        return original(instance)
 
     monkeypatch.setattr(rnn_module, "_mkldnn_context", context)
     lstm = rnn_module.LSTM(8, 16)
