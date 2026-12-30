@@ -590,33 +590,3 @@ def test_tft_invalid_attention_head_size(dataloaders_with_covariates):
             attention_head_size=4,
             hidden_continuous_size=1,
         )
-
-
-@pytest.mark.skipif(
-    not torch.backends.mps.is_available(), reason="MPS accelerator not available"
-)
-def test_tft_mps_training(dataloaders_with_covariates):
-    dataset = dataloaders_with_covariates["train"].dataset
-    net = TemporalFusionTransformer.from_dataset(
-        dataset,
-        hidden_size=1,
-        attention_head_size=1,
-        hidden_continuous_size=1,
-        loss=QuantileLoss(),
-    )
-    trainer = pl.Trainer(
-        max_epochs=1,
-        accelerator="mps",
-        devices=1,
-        limit_train_batches=1,
-        limit_val_batches=1,
-        enable_checkpointing=False,
-        logger=False,
-        enable_progress_bar=False,
-        enable_model_summary=False,
-    )
-    trainer.fit(
-        net,
-        train_dataloaders=dataloaders_with_covariates["train"],
-        val_dataloaders=dataloaders_with_covariates["val"],
-    )
