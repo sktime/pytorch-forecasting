@@ -20,15 +20,15 @@ class KANLayer(nn.Module):
     Parameters
     ----------
     in_dim : int
-        input dimension. Default: 2.
+        input dimension. Default: 3.
     out_dim : int
-        output dimension. Default: 3.
+        output dimension. Default: 2.
     num : int
         the number of grid intervals = G. Default: 5.
     k : int
         the order of piecewise polynomial. Default: 3.
     noise_scale : float
-        the scale of noise injected at initialization. Default: 0.1.
+        the scale of noise injected at initialization. Default: 0.5.
     scale_base_mu : float
         the scale of the residual function b(x) is initialized to be
         N(scale_base_mu, scale_base_sigma^2).
