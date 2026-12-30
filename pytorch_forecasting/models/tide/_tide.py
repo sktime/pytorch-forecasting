@@ -209,6 +209,18 @@ class TiDEModel(BaseModelWithCovariates):
         super().__init__(logging_metrics=logging_metrics, **kwargs)
         self.output_dim = len(self.target_names)
 
+        excluded = [
+            name
+            for name in self.decoder_variables
+            if name not in self.encoder_variables
+        ]
+        if excluded:
+            raise ValueError(
+                "TiDE reads the history of every covariate known in the future, "
+                f"so {excluded} must also be encoder variables. If you set "
+                "allowed_encoder_known_variable_names, include them there."
+            )
+
         self.embeddings = MultiEmbedding(
             embedding_sizes=self.hparams.embedding_sizes,
             categorical_groups=self.hparams.categorical_groups,

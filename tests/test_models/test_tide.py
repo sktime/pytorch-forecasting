@@ -358,3 +358,16 @@ def test_past_covariates_input_layout():
     torch.testing.assert_close(
         x_future, columns(x["decoder_cont"], ["known_1", "known_2"])
     )
+
+
+def test_known_covariates_cannot_be_left_out_of_the_encoder():
+    # the history of the known covariates is part of the TiDE input, so leaving
+    # one out of the encoder was ignored and its history was read anyway
+    dataset = _past_covariates_dataset(
+        time_varying_unknown_reals=["target", "past_1"],
+        time_varying_known_reals=["known_1", "known_2"],
+    )
+    with pytest.raises(ValueError, match="known_2"):
+        TiDEModel.from_dataset(
+            dataset, allowed_encoder_known_variable_names=["known_1"], hidden_size=8
+        )
