@@ -5,7 +5,7 @@ Models v2
     Please note that the v2 modules are currently in active-development and is in beta right now, so please use this API with caution.
     See complete documentation for v2 API :doc:`here <api_v2>` and stable v1 documentation :doc:`here <api>`.
 
-.. _models:
+.. _models-v2:
 
 .. currentmodule:: pytorch_forecasting
 
@@ -13,149 +13,108 @@ The forecasting models in the V2 ecosystem are designed with a strict emphasis o
 
 Architecture
 ------------
-The v2 models in ``pytorch-forecasting`` are separated into two distinct sub-layers:
 
-* **The M Layer (Model):** The core ``torch`` neural network implementation, inheriting from PyTorch Lightning's ``LightningModule``. Designed for experienced developers, this layer allows you to bypass the package wrapper to build fully custom training, testing, and prediction pipelines.
-    * **Learn more:** :doc:`M Layer v2 Documentation <m_layer_v2>`
-    * **Examples:** :doc:`v2 Tutorials <tutorials_v2>` (covers both custom pipelines and P Layer usage).
+The v2 workflow connects four components:
 
-* **The P Layer (Package):** Unlike v1 (which was purely for testing), the v2 Package layer provides a high-level, ``sklearn``-like interface along with the testing capabilities and tags registry. It wraps the M Layer to enable fast and easy training, prediction, and checkpointing without writing boilerplate PyTorch code. Simply pass a :py:class:`~pytorch_forecasting.data.timeseries.TimeSeries` object alongside your datamodule, model, and trainer configs to use ``model_pkg.fit()`` and ``model_pkg.predict()``.
-    * **Learn more:** :doc:`P Layer Documentation <pkg_v2>`
-    * **Examples:** :doc:`v2 Training and Inference Walkthrough </tutorials/ptf_V2_example>`.
+* **TimeSeries** holds the data and identifies the time, target, group and
+  feature columns. Point and quantile forecasts are also returned as a
+  ``TimeSeries``. Use ``forecasts.to_pandas()`` to access them as a pandas DataFrame.
+* **DataModule** prepares the data and creates the data loaders. Calling
+  ``module.with_data(data)`` returns a new DataModule with the same configuration
+  and the supplied ``TimeSeries``. The original module is unchanged.
+* **The M Layer (Model)** implements the neural network and the Lightning
+  training, validation, testing and prediction steps. See
+  :doc:`M Layer v2 Documentation <m_layer_v2>`.
+* **Forecaster** connects the model and DataModule to a Lightning trainer.
+  Use ``fit`` to train the model and ``predict`` to generate forecasts.
+  With ``mode="raw"``, ``predict`` returns a dictionary of model outputs.
+
+See :doc:`Data v2 <data_v2>` and the :doc:`v2 Tutorials <tutorials_v2>`
+for more details.
 
 
 Usage
 ------
 
-Because the Package layer acts as a high-level orchestrator, the workflow for setting up and training a model relies on configuration dictionaries. You define the data and the configurations, and pass them directly to the package class. See :doc:`Package classes Documentation <pkg>` for more info.
+Given a training ``TimeSeries`` named ``train_data`` and a ``TimeSeries`` named
+``prediction_data`` with the same columns, the minimal workflow is:
+
+.. code-block:: python
+
+    from lightning.pytorch import Trainer
+    from pytorch_forecasting.models.temporal_fusion_transformer import TFTForecaster
+
+    forecaster = TFTForecaster()
+    forecaster.fit(train_data, trainer=Trainer(max_epochs=1), save_ckpt=False)
+    forecasts = forecaster.predict(prediction_data)
 
 Here is a complete example of the V2 workflow using the Temporal Fusion Transformer (TFT):
 
-1. Using :doc:`Package Class <pkg_v2>`:
+1. Create a ``TimeSeries`` from a pandas DataFrame. In this example, the day
+   of the week is known in advance. Reserve the last 40 observations for
+   prediction and evaluation.
 
 .. code-block:: python
 
-    from pytorch_forecasting.models.temporal_fusion_transformer._tft_pkg_v2 import TFT_pkg_v2
-    from pytorch_forecasting.data.timeseries._timeseries_v2 import TimeSeries
-    from pytorch_forecasting.data.encoders import NaNLabelEncoder, TorchNormalizer
-    from sklearn.preprocessing import StandardScaler
-    from pytorch_forecasting.metrics import MAE, SMAPE
-
-    # 1. D1 Layer: Create the TimeSeries dataset
-    # This takes the raw pandas DataFrame and prepares the tensor extraction
-    dataset = TimeSeries(
-        data=data_df,
-        time="time_idx",
-        target="y",
-        group=["series_id"],
-        num=["x", "future_known_feature", "static_feature"],
-        cat=["category", "static_feature_cat"],
-        known=["future_known_feature"],
-        unknown=["x", "category"],
-        static=["static_feature", "static_feature_cat"],
-    )
-
-    # 2. D2 Layer Configuration
-    datamodule_cfg = dict(
-        max_encoder_length=30,
-        max_prediction_length=1,
-        batch_size=32,
-    )
-
-    # 3. Model Configuration
-    model_cfg = dict(
-        loss=MAE(),
-        logging_metrics=[MAE(), SMAPE()],
-        optimizer="adam",
-        optimizer_params={"lr": 1e-3},
-        lr_scheduler="reduce_lr_on_plateau",
-        lr_scheduler_params={"mode": "min", "factor": 0.1, "patience": 10},
-        hidden_size=64,
-        num_layers=2,
-        attention_head_size=4,
-        dropout=0.1,
-    )
-
-    # 4. Trainer Configuration
-    trainer_cfg = dict(
-        max_epochs=5,
-        accelerator="auto",
-        devices=1,
-        enable_progress_bar=True,
-        log_every_n_steps=10,
-    )
-
-    # 5. Package Layer: Orchestration
-    model_pkg = TFT_pkg_v2(
-        model_cfg=model_cfg,
-        trainer_cfg=trainer_cfg,
-        datamodule_cfg=datamodule_cfg,
-    )
-
-    # Fit the model (You can pass the D1 dataset or a D2 DataModule here)
-    model_pkg.fit(dataset)
-
-    # Generate predictions (You can also pass a DataModule or Dataloader here)
-    preds = model_pkg.predict(dataset, return_info=["index", "x", "y"])
-
-
-2. Without using ``Package`` class, here we are using :py:class:`~data.data_module.EncoderDecoderDataModule` and ``Lightning``'s trainer, but you can use your own implementations of the datamodule and trainer for this workflow.
-
-.. code-block:: python
-
+    import pandas as pd
     from pytorch_forecasting.data.timeseries import TimeSeries
-    from pytorch_forecasting.data.data_module import EncoderDecoderTimeSeriesDataModule
-    from pytorch_forecasting.metrics import MAE, SMAPE
-    from pytorch_forecasting.models.temporal_fusion_transformer._tft_v2 import TFT
+
+    data_df = pd.DataFrame({"time_idx": range(200), "series_id": "A"})
+    data_df["day"] = data_df["time_idx"] % 7
+    data_df["y"] = 10.0 + data_df["day"] + 0.1 * data_df["time_idx"]
+
+    def make_series(frame):
+        return TimeSeries(
+            data=frame,
+            time="time_idx",
+            target="y",
+            group=["series_id"],
+            num=["day"],
+            known=["day"],
+        )
+
+    train_data = make_series(data_df.iloc[:-40].copy())
+    prediction_data = make_series(data_df.iloc[-40:].copy())
+
+2. Configure the encoder and prediction lengths, then fit the forecaster.
+   Each prediction uses the previous 14 observations to forecast the next step.
+
+.. code-block:: python
+
     from lightning.pytorch import Trainer
+    from pytorch_forecasting.data.data_module import EncoderDecoderTimeSeriesDataModule
+    from pytorch_forecasting.models.temporal_fusion_transformer import TFTForecaster
 
-    # create `TimeSeries` dataset that returns the raw data in terms of tensors
-    dataset = TimeSeries(
-        data=data_df,
-        time="time_idx",
-        target="y",
-        group=["series_id"],
-        num=["x", "future_known_feature", "static_feature"],
-        cat=["category", "static_feature_cat"],
-        known=["future_known_feature"],
-        unknown=["x", "category"],
-        static=["static_feature", "static_feature_cat"],
-    )
-
-    # create the `data_module` that handles the dataloaders and preprocessing
-    data_module = EncoderDecoderTimeSeriesDataModule(
-        time_series_dataset=dataset,
-        max_encoder_length=30,
+    module = EncoderDecoderTimeSeriesDataModule(
+        max_encoder_length=14,
         max_prediction_length=1,
         batch_size=32,
     )
+    forecaster = TFTForecaster(hidden_size=16, datamodule=module)
+    forecaster.fit(train_data, trainer=Trainer(max_epochs=1), save_ckpt=False)
 
-    # Initialise the Model
-    model = TFT(
-        loss=MAE(),
-        logging_metrics=[MAE(), SMAPE()],
-        optimizer="adam",
-        optimizer_params={"lr": 1e-3},
-        lr_scheduler="reduce_lr_on_plateau",
-        lr_scheduler_params={"mode": "min", "factor": 0.1, "patience": 10},
-        hidden_size=64,
-        num_layers=2,
-        attention_head_size=4,
-        dropout=0.1,
-        metadata=data_module.metadata,  # pass the metadata from the datamodule to the model
-        # to initialise important params like `encoder_cont` etc
-    )
+3. Generate rolling one-step forecasts and inspect the results. The first
+   14 observations in ``prediction_data`` provide the initial history.
 
-    # Train the model
-    trainer = Trainer(
-        max_epochs=5,
-        accelerator="auto",
-        devices=1,
-        enable_progress_bar=True,
-        log_every_n_steps=10,
-    )
+.. code-block:: python
 
-    trainer.fit(model, data_module)
+    forecasts = forecaster.predict(prediction_data)
+    forecast_df = forecasts.to_pandas()
+    print(forecast_df.head())
+
+Alternatively, to control the Lightning training loop directly, attach the
+training data to a new DataModule and use its metadata to initialize the
+M layer. This replaces the forecaster's ``fit`` call.
+
+.. code-block:: python
+
+    from pytorch_forecasting.metrics import MAE
+
+    train_module = module.with_data(train_data)
+    train_module.setup("fit")
+    model = TFTForecaster.get_cls()(metadata=train_module.metadata, loss=MAE())
+    trainer = Trainer(max_epochs=1)
+    trainer.fit(model, datamodule=train_module)
 
 
 Details and available models
