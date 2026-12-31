@@ -6,6 +6,7 @@ from lightning.pytorch.callbacks import EarlyStopping
 from lightning.pytorch.loggers import TensorBoardLogger
 import pytest
 from test_models.conftest import make_dataloaders
+import torch
 from torch import nn
 
 from pytorch_forecasting.data.encoders import GroupNormalizer
@@ -218,6 +219,20 @@ def test_predict_samples(model, dataloaders_with_covariates):
         n_samples=100,
     )
     assert prediction.size()[-1] == 100, "expected raw samples"
+
+
+def test_single_sample_is_rescaled(model, dataloaders_with_covariates):
+    # loc = 1 and near-zero scale in normalized space, so a correctly rescaled
+    # sample equals center + scale of the target normalizer
+    model.distribution_projector.weight.data.zero_()
+    model.distribution_projector.bias.data.copy_(torch.tensor([1.0, -30.0]))
+    model.eval()
+    x, _ = next(iter(dataloaders_with_covariates["val"]))
+    x["target_scale"] = x["target_scale"] * 10
+    with torch.no_grad():
+        prediction = model(x, n_samples=1)["prediction"]
+    expected = x["target_scale"].sum(-1, keepdim=True).expand(-1, prediction.size(1))
+    torch.testing.assert_close(prediction[..., 0], expected, rtol=1e-4, atol=1e-4)
 
 
 @pytest.mark.parametrize(
