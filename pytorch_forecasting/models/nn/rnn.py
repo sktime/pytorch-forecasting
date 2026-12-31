@@ -3,6 +3,10 @@ Implementations of flexible GRU and LSTM that can handle sequences of length 0.
 """
 
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
+import re
+import sys
+import threading
 from typing import Union
 
 import torch
@@ -10,6 +14,33 @@ from torch import nn
 from torch.nn.utils import rnn
 
 HiddenState = tuple[torch.Tensor, torch.Tensor] | torch.Tensor
+
+_MKLDNN_LOCK = threading.RLock()
+
+
+def _torch_version_at_least(major: int, minor: int) -> bool:
+    """Return whether the running PyTorch version is at least (major, minor)."""
+    match = re.match(r"(\d+)\.(\d+)", torch.__version__.split("+", 1)[0])
+    if match is None:
+        return False
+    return (int(match.group(1)), int(match.group(2))) >= (major, minor)
+
+
+@contextmanager
+def _mkldnn_context(rnn_instance):
+    """Disable MKLDNN for the PyTorch 2.16 macOS no-grad LSTM regression."""
+    if (
+        isinstance(rnn_instance, nn.LSTM)
+        and sys.platform == "darwin"
+        and not torch.is_grad_enabled()
+        and _torch_version_at_least(2, 16)
+    ):
+        # torch.backends.mkldnn.flags mutates process-wide state, so serialize
+        # overlapping scopes to keep restoration correct across threads.
+        with _MKLDNN_LOCK, torch.backends.mkldnn.flags(enabled=False):
+            yield
+    else:
+        yield
 
 
 class RNN(ABC, nn.RNNBase):
@@ -118,7 +149,8 @@ class RNN(ABC, nn.RNNBase):
             assert (
                 lengths is None
             ), "cannot combine x of type PackedSequence with lengths argument"
-            return super().forward(x, hx=hx)
+            with _mkldnn_context(self):
+                return super().forward(x, hx=hx)
         else:
             min_length = lengths.min()
             max_length = lengths.max()
@@ -145,15 +177,16 @@ class RNN(ABC, nn.RNNBase):
                 return out, hidden_state
             else:
                 pack_lengths = lengths.where(lengths > 0, torch.ones_like(lengths))
-                packed_out, hidden_state = super().forward(
-                    rnn.pack_padded_sequence(
-                        x,
-                        pack_lengths.cpu(),
-                        enforce_sorted=enforce_sorted,
-                        batch_first=self.batch_first,
-                    ),
-                    hx=hx,
-                )
+                with _mkldnn_context(self):
+                    packed_out, hidden_state = super().forward(
+                        rnn.pack_padded_sequence(
+                            x,
+                            pack_lengths.cpu(),
+                            enforce_sorted=enforce_sorted,
+                            batch_first=self.batch_first,
+                        ),
+                        hx=hx,
+                    )
                 # replace hidden cell with initial input if encoder_length
                 # is zero to determine correct initial state
                 if min_length == 0:

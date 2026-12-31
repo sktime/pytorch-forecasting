@@ -10,6 +10,7 @@ import torch.nn as nn
 from torch.optim import Optimizer
 
 from pytorch_forecasting.models.base._base_model_v2 import BaseModel
+from pytorch_forecasting.models.nn import LSTM
 
 
 class TFT(BaseModel):
@@ -92,7 +93,7 @@ class TFT(BaseModel):
             self.static_context_linear = None
 
         _lstm_encoder_input_actual_dim = self.encoder_input_dim
-        self.lstm_encoder = nn.LSTM(
+        self.lstm_encoder = LSTM(
             input_size=max(1, _lstm_encoder_input_actual_dim),
             hidden_size=hidden_size,
             num_layers=num_layers,
@@ -101,7 +102,7 @@ class TFT(BaseModel):
         )
 
         _lstm_decoder_input_actual_dim = self.decoder_input_dim
-        self.lstm_decoder = nn.LSTM(
+        self.lstm_decoder = LSTM(
             input_size=max(1, _lstm_decoder_input_actual_dim),
             hidden_size=hidden_size,
             num_layers=num_layers,
