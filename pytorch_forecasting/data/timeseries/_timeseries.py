@@ -1903,14 +1903,15 @@ class TimeSeriesDataSet(Dataset):
     def filter(self, filter_func: Callable, copy: bool = True) -> TimeSeriesDataType:
         """Filter subsequences in dataset.
 
-        Uses interpretable version of index :py:meth:`~decoded_index`
-        to filter subsequences in dataset.
+        Each row in :py:attr:`~TimeSeriesDataSet.decoded_index` represents a
+        window. Filter on ``time_idx_first_prediction`` to select windows by
+        the start of the prediction period.
 
         Parameters
         ----------
         filter_func : Callable
-            function to filter. Should take :py:meth:`~decoded_index`
-            dataframe as only argument which contains group ids and time index columns.
+            Function that takes the decoded index DataFrame and returns a
+            boolean mask with one entry per window.
         copy : bool, optional, default=True
             whether to return copy of dataset (True) or filter inplace (False).
 
@@ -1918,6 +1919,36 @@ class TimeSeriesDataSet(Dataset):
         -------
         TimeSeriesDataSet
             filtered dataset
+
+        Raises
+        ------
+        ValueError
+            If the filter removes all windows.
+
+        Examples
+        --------
+        Keep only windows for series ``"b"`` whose predictions start at time
+        index 4 or later. By default the original dataset keeps all six windows.
+
+        >>> import pandas as pd
+        >>> from pytorch_forecasting import TimeSeriesDataSet
+        >>> data = pd.DataFrame({
+        ...     "series": ["a"] * 6 + ["b"] * 6,
+        ...     "time_idx": list(range(6)) * 2,
+        ...     "value": [float(i) for i in range(12)],
+        ... })
+        >>> dataset = TimeSeriesDataSet(
+        ...     data, time_idx="time_idx", target="value", group_ids=["series"],
+        ...     max_encoder_length=3, max_prediction_length=1,
+        ... )
+        >>> subset = dataset.filter(
+        ...     lambda idx: (idx["series"] == "b")
+        ...     & (idx["time_idx_first_prediction"] >= 4)
+        ... )
+        >>> len(dataset), len(subset)
+        (6, 2)
+        >>> subset.decoded_index["time_idx_first_prediction"].tolist()
+        [4, 5]
         """
         # calculate filter
         filtered_index = self.index[np.asarray(filter_func(self.decoded_index))]
