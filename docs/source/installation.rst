@@ -105,7 +105,7 @@ Creating a fork and cloning the repository
 
     .. code:: bash
 
-      git clone git@github.com:<username>/sktime/pytorch-forecasting.git
+      git clone git@github.com:<username>/pytorch-forecasting.git
       cd pytorch-forecasting
 
     where :code:`<username>` is your GitHub username.
@@ -123,8 +123,8 @@ Creating a fork and cloning the repository
     .. code:: bash
 
       git remote -v
-      > origin    https://github.com/<username>/sktime/pytorch-forecasting.git (fetch)
-      > origin    https://github.com/<username>/sktime/pytorch-forecasting.git (push)
+      > origin    https://github.com/<username>/pytorch-forecasting.git (fetch)
+      > origin    https://github.com/<username>/pytorch-forecasting.git (push)
       > upstream  https://github.com/sktime/pytorch-forecasting.git (fetch)
       > upstream  https://github.com/sktime/pytorch-forecasting.git (push)
 
