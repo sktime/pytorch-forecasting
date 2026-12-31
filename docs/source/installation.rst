@@ -3,7 +3,7 @@ Installation
 
 ``pytorch-forecasting`` currently supports:
 
-* Python versions 3.10, 3.11, 3.12, 3.13 and 3.14.
+* Python versions 3.11, 3.12, 3.13, 3.14 and 3.15.
 * Operating systems : Linux, macOS, and Windows
 
 Installing pytorch-forecasting
