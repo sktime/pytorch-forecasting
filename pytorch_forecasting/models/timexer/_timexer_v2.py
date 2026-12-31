@@ -20,6 +20,39 @@ from torch.optim import Optimizer
 from pytorch_forecasting.models.base._tslib_base_model_v2 import TslibBaseModel
 
 
+def _to_average_steps(time_idx: torch.Tensor) -> torch.Tensor:
+    """Count time from the start of each window, in average steps of the window.
+
+    Evenly spaced windows become ``0, 1, 2, ...`` and other windows keep the
+    proportions of their gaps. Raw time values can be too large for the model. Datetimes
+    are nanoseconds of about 1.7e18, which hide the covariates in the attention and lose
+    gaps of seconds in float32.
+
+    Parameters
+    ----------
+    time_idx : torch.Tensor
+        Time values of shape [batch_size, time_steps].
+
+    Returns
+    -------
+    torch.Tensor
+        Float tensor of the same shape.
+    """
+    # float32 for integers, and float64 for float64, which can exceed float32
+    dtype = torch.promote_types(time_idx.dtype, torch.float32)
+    start = time_idx[:, :1]
+    # Half offsets, because the difference of two finite floats can overflow. The factor
+    # cancels in the division by the average step
+    offset = time_idx.to(dtype) / 2 - start.to(dtype) / 2
+    if not time_idx.is_floating_point():
+        # Subtracting integers is exact, but overflows int64 if the window is too wide.
+        # The rounded offsets are accurate enough for such wide windows
+        exact = (time_idx - start).to(dtype) / 2
+        offset = torch.where(offset.abs() > 2**61, offset, exact)
+    step = offset.abs().amax(dim=1, keepdim=True) / max(time_idx.shape[1] - 1, 1)
+    return offset / step.masked_fill(step == 0, 1)
+
+
 class TimeXer(TslibBaseModel):
     """
     An implementation of TimeXer model for v2 of pytorch-forecasting.
@@ -289,7 +322,11 @@ class TimeXer(TslibBaseModel):
 
         if history_time_idx is not None and history_time_idx.dim() == 2:
             # change [batch_size, time_steps] to [batch_size, time_steps, features]
-            history_time_idx = history_time_idx.unsqueeze(-1)
+            history_time_idx = _to_average_steps(history_time_idx).unsqueeze(-1)
+        if history_time_idx is not None:
+            # the embedding concatenates the time index with the covariates, so it
+            # needs their dtype
+            history_time_idx = history_time_idx.to(history_cont.dtype)
 
         # v2 convention:
         # - endogenous information comes from the target history

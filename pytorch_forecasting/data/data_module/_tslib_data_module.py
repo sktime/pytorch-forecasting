@@ -6,6 +6,8 @@ from collections.abc import Callable
 from typing import Any
 import warnings
 
+import numpy as np
+import pandas as pd
 from sklearn.preprocessing import RobustScaler, StandardScaler
 import torch
 from torch.utils.data import Dataset
@@ -18,6 +20,77 @@ from pytorch_forecasting.data.data_module.base_data_module import (
 from pytorch_forecasting.data.encoders import EncoderNormalizer, TorchNormalizer
 from pytorch_forecasting.data.timeseries._timeseries_v2 import TimeSeries
 from pytorch_forecasting.utils._validation import _check_positive
+
+
+def _as_int64_ns(to_index, values, **kwargs) -> np.ndarray:
+    """Return datetimes or timedeltas as int64 nanoseconds.
+
+    ``to_index`` is ``pd.to_datetime`` or ``pd.to_timedelta``.
+    """
+    try:
+        index = to_index(values, **kwargs)
+        if hasattr(index, "as_unit"):  # pandas >= 2.0 keeps non-nanosecond units
+            index = index.as_unit("ns")
+    except (OverflowError, pd.errors.OutOfBoundsDatetime) as err:
+        raise ValueError(
+            "time values must be representable as int64 nanoseconds, i.e. "
+            f"datetimes between {pd.Timestamp.min} and {pd.Timestamp.max}"
+        ) from err
+    return index.asi8
+
+
+def _time_values_to_tensor(values) -> torch.Tensor:
+    """Convert time values of a series to a tensor.
+
+    ``TimeSeries`` returns datetimes as ``datetime64`` arrays of any unit, or as an
+    object array of ``Timestamp`` for timezone-aware times. These become int64
+    nanoseconds since the epoch (UTC), so the values don't depend on the unit or time
+    zone. Timedeltas become int64 nanoseconds too. Periods become their ordinals, so
+    consecutive periods are 1 apart. Integers become int64 and floats are kept.
+
+    Raises
+    ------
+    ValueError
+        If a value is missing, infinite, too large for int64 or not of these types.
+    """
+    values = np.asarray(values)
+    if pd.isna(values).any():
+        raise ValueError("time values must not be missing, but some are NaT or NaN")
+
+    # numbers, datetimes and timedeltas can also be stored with object dtype
+    kind = pd.api.types.infer_dtype(values, skipna=False)
+    if kind in ("datetime", "datetime64", "date"):
+        # with utc=True, the UTC offset can differ between values
+        values = _as_int64_ns(pd.to_datetime, values, utc=True)
+    elif kind in ("timedelta", "timedelta64"):
+        values = _as_int64_ns(pd.to_timedelta, values)
+    elif kind == "period":
+        values = pd.PeriodIndex(values).asi8
+    elif kind == "integer":
+        low, high = int(values.min()), int(values.max())
+        limits = np.iinfo(np.int64)
+        if low < limits.min or high > limits.max:
+            raise ValueError(
+                f"integer time values must fit int64, but got {low} to {high}"
+            )
+        # one dtype for all series, because torch can't stack int64 with uint64
+        values = values.astype(np.int64)
+    elif kind in ("floating", "mixed-integer-float", "decimal"):
+        if kind == "mixed-integer-float":
+            # these must fit int64 too, because a window can consist of only integers
+            _time_values_to_tensor(
+                values[[isinstance(v, (int, np.integer)) for v in values]]
+            )
+        if values.dtype == object:
+            values = values.astype(np.float64)
+        if not np.isfinite(values).all():
+            raise ValueError("time values must be finite, but some are infinite")
+    else:
+        raise ValueError(
+            "time values must be numbers, datetimes, timedeltas or periods, "
+            f"but got {kind} values"
+        )
+    return torch.as_tensor(values)
 
 
 class _TslibDataset(Dataset):
@@ -93,9 +166,10 @@ class _TslibDataset(Dataset):
             * ``groups`` : torch.Tensor of shape (1,)
                 Group identifier for the time series instance.
             * ``history_time_idx`` : torch.Tensor of shape (context_length,)
-                Time indices for the encoder sequence.
+                Values of the time column for the encoder sequence. Datetimes are
+                int64 nanoseconds since the epoch (UTC), periods are ordinals.
             * ``future_time_idx`` : torch.Tensor of shape (prediction_length,)
-                Time indices for the decoder sequence.
+                Values of the time column for the decoder sequence.
             * ``prediction_start_idx`` : torch.Tensor of shape (1,)
                 First position within the series that the future window predicts.
             * ``history_target`` : torch.Tensor of shape (context_length,)
@@ -192,6 +266,13 @@ class _TslibDataset(Dataset):
         history_target = processed_data["target"][history_indices]
         future_target = processed_data["target"][future_indices]
 
+        history_time_idx = _time_values_to_tensor(
+            processed_data["timestep"][history_indices]
+        )
+        future_time_idx = _time_values_to_tensor(
+            processed_data["timestep"][future_indices]
+        )
+
         x = {
             "history_cont": history_cont,
             "history_cat": history_cat,
@@ -202,10 +283,8 @@ class _TslibDataset(Dataset):
             "history_mask": history_mask,
             "future_mask": future_mask,
             "groups": processed_data["group"],
-            "history_time_idx": torch.arange(context_length),
-            "future_time_idx": torch.arange(
-                context_length, context_length + prediction_length
-            ),
+            "history_time_idx": history_time_idx,
+            "future_time_idx": future_time_idx,
             "prediction_start_idx": positions[future_indices][:1],
             "history_target": history_target,
             "future_target": future_target,
@@ -655,6 +734,9 @@ class TslibDataModule(BaseTimeSeriesDataModule):
 
             if sequence_length < min_seq_length:
                 continue
+
+            # raise for invalid time values here, not when a window is loaded
+            _time_values_to_tensor(sample["t"])
 
             effective_min_prediction_idx = self.context_length
 
