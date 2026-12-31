@@ -148,8 +148,11 @@ class TiDEModel(BaseModelWithCovariates):
         temporal_decoder_hidden (int): Width of the layers in the temporal decoder. Defaults to 32.
         use_layer_norm (bool): Whether to apply layer normalization in residual blocks. Defaults to False.
         dropout (float): Dropout probability for fully connected layers. Defaults to 0.1.
-        output_size: Union[int, List[int]]: included as its required by deduce_default_output_parameters in
-            from_dataset function. Defaults to 1.
+        output_size (Union[int, List[int]]): number of outputs for each target, e.g. the number of quantiles for
+            :py:class:`~pytorch_forecasting.metrics.QuantileLoss`. Inferred from the loss by ``from_dataset()``.
+            Defaults to 1. Earlier versions ignored this parameter and always used one output for each target.
+            If a checkpoint of such a model fails to load because of a size mismatch, pass ``output_size=1`` to
+            ``load_from_checkpoint()``, and retrain the model to get separate outputs.
         static_categoricals (List[str]): names of static categorical variables
         static_reals (List[str]): names of static continuous variables
         time_varying_categoricals_encoder (List[str]): names of categorical variables for encoder
@@ -207,6 +210,11 @@ class TiDEModel(BaseModelWithCovariates):
         self.save_hyperparameters(ignore=["loss", "logging_metrics"])
         super().__init__(logging_metrics=logging_metrics, **kwargs)
         self.output_dim = len(self.target_names)
+        # number of outputs for each target
+        if isinstance(output_size, int):
+            self.output_sizes = [output_size] * self.output_dim
+        else:
+            self.output_sizes = list(output_size)
 
         self.embeddings = MultiEmbedding(
             embedding_sizes=self.hparams.embedding_sizes,
@@ -230,6 +238,7 @@ class TiDEModel(BaseModelWithCovariates):
             use_layer_norm=use_layer_norm,
             dropout=dropout,
             temporal_hidden_size_future=temporal_hidden_size_future,
+            output_size=self.output_sizes,
         )
 
     @property
@@ -377,10 +386,9 @@ class TiDEModel(BaseModelWithCovariates):
         if self.output_dim > 1:  # for multivariate targets
             # adjust prefictions dimensions according
             # to format required for consequent processes
-            # from (batch size, seq len, output_dim) to
-            # (output_dim, batch size, seq len)
-            prediction = prediction.permute(2, 0, 1)
-            prediction = [i.clone().detach().requires_grad_(True) for i in prediction]
+            # from (batch size, seq len, sum of output sizes) to
+            # one tensor (batch size, seq len, output size) for each target
+            prediction = list(prediction.split(self.output_sizes, dim=-1))
 
         # rescale predictions into target space
         prediction = self.transform_output(prediction, target_scale=x["target_scale"])

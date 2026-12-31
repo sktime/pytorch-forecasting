@@ -690,7 +690,7 @@ class BaseModel(InitialParameterRepresenterMixIn, LightningModule, TupleOutputMi
         loss = kwargs.get("loss", default_loss)
         if n_targets > 1:  # try to infer number of output sizes
             if not isinstance(loss, MultiLoss):
-                loss = MultiLoss([deepcopy(loss)] * n_targets)
+                loss = MultiLoss([deepcopy(loss) for _ in range(n_targets)])
                 new_kwargs["loss"] = loss
             if isinstance(loss, MultiLoss) and "output_size" not in kwargs:
                 new_kwargs["output_size"] = [

@@ -18,7 +18,7 @@ class TiDEModel_pkg(_BasePtForecaster):
     _tags = {
         "info:name": "TiDEModel",
         "info:compute": 3,
-        "info:pred_type": ["point"],
+        "info:pred_type": ["distr", "point", "quantile"],
         "info:y_type": ["numeric"],
         "authors": ["Sohaib-Ahmed21"],
         "capability:exogenous": True,
@@ -26,6 +26,10 @@ class TiDEModel_pkg(_BasePtForecaster):
         "capability:pred_int": True,
         "capability:flexible_history_length": True,
         "capability:cold_start": False,
+        # softplus in base_params-2 requires positive targets, but the data has zeros
+        "tests:skip_by_name": [
+            "test_integration[TiDEModel-base_params-2-NormalDistributionLoss]",
+        ],
     }
 
     @classmethod
@@ -91,7 +95,6 @@ class TiDEModel_pkg(_BasePtForecaster):
             Dict of dataloaders created from the parameters.
             Train, validation, and test dataloaders.
         """
-        trainer_kwargs = params.get("trainer_kwargs", {})
         loss = params.get("loss", None)
         data_loader_kwargs = params.get("data_loader_kwargs", {})
 
@@ -105,9 +108,7 @@ class TiDEModel_pkg(_BasePtForecaster):
 
         dwc = data_with_covariates()
 
-        if "loss" in trainer_kwargs and isinstance(
-            trainer_kwargs["loss"], NegativeBinomialDistributionLoss
-        ):
+        if isinstance(loss, NegativeBinomialDistributionLoss):
             dwc = dwc.assign(volume=lambda x: x.volume.round())
 
         dwc = dwc.copy()
