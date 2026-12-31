@@ -1303,15 +1303,6 @@ class TimeSeriesDataSet(Dataset):
                     name, data[name], inverse=False, ignore_na=True
                 )
 
-        # encode constant values
-        self.encoded_constant_fill_strategy = {}
-        for name, value in self._constant_fill_strategy.items():
-            if name in self.target_names:
-                self.encoded_constant_fill_strategy[f"__target__{name}"] = value
-            self.encoded_constant_fill_strategy[name] = self.transform_values(
-                name, np.array([value]), data=data, inverse=False
-            )[0]
-
         # shorten data by maximum of lagged sequences to avoid NA values -
         # shorten only after encoding
         if self.max_lag > 0:
@@ -1319,6 +1310,25 @@ class TimeSeriesDataSet(Dataset):
             # is not implemented in pandas
             g = data.groupby(self._group_ids, observed=True)
             data = g._selected_obj[g.cumcount() >= self.max_lag]
+
+        # encode constant values - after shortening, as the ones scaled by group
+        # are stored for each row of the data
+        self.encoded_constant_fill_strategy = {}
+        for name, value in self._constant_fill_strategy.items():
+            if name in self.target_names:
+                self.encoded_constant_fill_strategy[f"__target__{name}"] = value
+            if isinstance(self.get_transformer(name), EncoderNormalizer):
+                # is scaled together with the encoder values in ``__getitem__``
+                encoded = value
+            else:
+                encoded = self.transform_values(
+                    name, np.array([value]), data=data, inverse=False
+                )
+                if len(encoded) == 1:
+                    encoded = encoded[0]
+                else:
+                    encoded = torch.as_tensor(encoded, dtype=torch.float)
+            self.encoded_constant_fill_strategy[name] = encoded
         return data
 
     def get_transformer(
@@ -2181,6 +2191,8 @@ class TimeSeriesDataSet(Dataset):
 
             # make replacements to fill in categories
             for name, value in self.encoded_constant_fill_strategy.items():
+                if isinstance(value, torch.Tensor):  # scaled by group
+                    value = value[idx_slice][indices][repetition_indices]
                 if name in self.reals:
                     data_cont[repetition_indices, self.reals.index(name)] = value
                 elif name in [
