@@ -386,8 +386,7 @@ class TiDEModel(BaseModelWithCovariates):
             # to format required for consequent processes
             # from (batch size, seq len, sum of output sizes) to
             # one tensor (batch size, seq len, output size) for each target
-            prediction = prediction.split(self.output_sizes, dim=-1)
-            prediction = [i.clone().detach().requires_grad_(True) for i in prediction]
+            prediction = list(prediction.split(self.output_sizes, dim=-1))
 
         # rescale predictions into target space
         prediction = self.transform_output(prediction, target_scale=x["target_scale"])

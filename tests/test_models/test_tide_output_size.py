@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from pytorch_forecasting import TimeSeriesDataSet
+from pytorch_forecasting.data import MultiNormalizer, TorchNormalizer
 from pytorch_forecasting.metrics import (
     MAE,
     MultiLoss,
@@ -28,7 +29,7 @@ TRAINER_KWARGS = dict(
 )
 
 
-def _make_dataset(target, with_covariates=False):
+def _make_dataset(target, with_covariates=False, **kwargs):
     n_groups, n_steps = 4, 20
     rng = np.random.default_rng(0)
     data = pd.DataFrame(
@@ -54,6 +55,7 @@ def _make_dataset(target, with_covariates=False):
         max_prediction_length=PREDICTION_LENGTH,
         time_varying_unknown_reals=[target] if isinstance(target, str) else target,
         **covariates,
+        **kwargs,
     )
 
 
@@ -116,6 +118,55 @@ def test_distribution_loss():
         trainer_kwargs=dict(TRAINER_KWARGS),
     )
     assert prediction.shape == (len(dataset), PREDICTION_LENGTH, len(QUANTILES))
+
+
+@pytest.mark.parametrize("loss", [MAE(), QuantileLoss(QUANTILES)])
+def test_multiple_targets_are_trained(loss):
+    """The loss of each target reaches the network and training updates it."""
+    dataset = _make_dataset(["first", "second"])
+    model = TiDEModel.from_dataset(dataset, loss=loss, hidden_size=8, dropout=0.0)
+    dataloader = _make_dataloader(dataset)
+
+    x, _ = next(iter(dataloader))
+    for prediction in model(x)["prediction"]:
+        model.zero_grad()
+        prediction.sum().backward(retain_graph=True)
+        gradients = [p.grad for p in model.model.parameters() if p.grad is not None]
+        assert any(gradient.abs().sum() > 0 for gradient in gradients)
+
+    before = {k: v.detach().clone() for k, v in model.model.named_parameters()}
+    trainer = pl.Trainer(max_epochs=1, limit_train_batches=2, **TRAINER_KWARGS)
+    trainer.fit(model, dataloader)
+    assert any(
+        not torch.equal(before[name], parameter.detach())
+        for name, parameter in model.model.named_parameters()
+    )
+
+
+def test_distribution_loss_keeps_transformation_of_each_target():
+    """An inferred loss predicts like losses passed separately for each target."""
+    dataset = _make_dataset(
+        ["first", "second"],
+        target_normalizer=MultiNormalizer(
+            [TorchNormalizer(transformation="log"), TorchNormalizer()]
+        ),
+    )
+    x, _ = next(iter(_make_dataloader(dataset)))
+
+    quantiles = []
+    for loss in (
+        NormalDistributionLoss(quantiles=QUANTILES),
+        MultiLoss([NormalDistributionLoss(quantiles=QUANTILES) for _ in range(2)]),
+    ):
+        pl.seed_everything(0)
+        model = TiDEModel.from_dataset(dataset, loss=loss, hidden_size=8).eval()
+        with torch.no_grad():
+            output = model(x)
+            pl.seed_everything(0)
+            quantiles.append(model.to_quantiles(output))
+
+    for inferred, separate in zip(*quantiles):
+        torch.testing.assert_close(inferred, separate)
 
 
 def test_quantile_outputs_are_learned_separately():
