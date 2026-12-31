@@ -30,20 +30,16 @@ _CAPABILITY_TAGS = [
 def _clean_model_name(class_name):
     """Derive a clean display name from the registry class name.
 
-    Strips the v1 ``_pkg`` suffix and the v2 ``Forecaster`` suffix so the
-    table shows the canonical model name instead of the registry class name.
+    Strips the v1 ``_pkg`` suffix so the table shows the canonical model name
+    instead of the registry class name. v2 registry names are returned as-is.
 
     Examples
     --------
-    ``TFT_pkg``       -> ``TFT``
-    ``TFTForecaster`` -> ``TFT_v2``
-    ``DLinearForecaster`` -> ``DLinear_v2``
+    ``TFT_pkg``           -> ``TFT``
+    ``PatchTSTForecaster`` -> ``PatchTSTForecaster``
     """
     if class_name.endswith("_pkg"):
         return class_name[: -len("_pkg")]
-    if class_name.endswith("Forecaster"):
-        base = class_name[: -len("Forecaster")]
-        return base if base.endswith("_v2") else base + "_v2"
     return class_name
 
 
@@ -115,7 +111,7 @@ def _get_model_rows():
         if not model_name:
             continue
 
-        # Build the clean display name from the v1 _pkg or v2 Forecaster name.
+        # Build the clean display name from the v1 _pkg name; v2 names stay as-is.
         display_name = _clean_model_name(klass.__name__)
 
         # Build the module path for cross-reference to the model implementation.
