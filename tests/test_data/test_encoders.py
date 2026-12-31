@@ -155,6 +155,38 @@ def test_GroupNormalizer(kwargs, groups):
 
 
 @pytest.mark.parametrize("scale_by_group", [False, True])
+@pytest.mark.parametrize("values", [[2.0, 5.0, 8.0], [5.0, 5.0, 5.0]])
+@pytest.mark.parametrize("dtype", ["float64", "Float64", "Int64"])
+def test_GroupNormalizer_all_groups_have_one_observation(scale_by_group, values, dtype):
+    data = pd.DataFrame({"group": [1, 2, 3], "target": pd.Series(values, dtype=dtype)})
+    normalizer = GroupNormalizer(groups=["group"], scale_by_group=scale_by_group)
+    encoded, scales = normalizer.fit_transform(data["target"], data, return_norm=True)
+
+    # No sample variance is available in any group, so use the population scale.
+    expected_scale = np.std(values) + np.finfo(np.float16).eps
+    expected_dtype = pd.Float64Dtype() if dtype == "Float64" else np.dtype("float64")
+    assert encoded.dtype == expected_dtype
+    assert scales.dtype == np.dtype("float64")
+    np.testing.assert_allclose(scales[:, 1], expected_scale)
+    encoded_values = encoded.to_numpy(dtype=np.float64)
+    np.testing.assert_allclose(encoded_values, 0.0)
+    np.testing.assert_allclose(normalizer.get_parameters([1]), scales[0])
+    np.testing.assert_allclose(
+        normalizer.get_parameters([4]), [values[1], expected_scale]
+    )
+
+    decoded = normalizer(
+        {
+            "prediction": torch.tensor(encoded_values).unsqueeze(1),
+            "target_scale": torch.tensor(scales),
+        }
+    )
+    torch.testing.assert_close(
+        decoded.squeeze(1), torch.tensor(values, dtype=decoded.dtype)
+    )
+
+
+@pytest.mark.parametrize("scale_by_group", [False, True])
 def test_GroupNormalizer_single_observation_group(scale_by_group):
     """A group with one observation has no standard deviation.
 
@@ -205,6 +237,22 @@ def test_MultiNormalizer_fitted():
         check_is_fitted(normalizer)
     except NotFittedError:
         pytest.fail(f"{NotFittedError}")
+
+
+@pytest.mark.parametrize(
+    ("target_dtype", "expected_dtype"),
+    [("Float64", pd.Float64Dtype()), ("Int64", np.dtype("float64"))],
+)
+def test_TorchNormalizer_nullable_targets_with_missing(target_dtype, expected_dtype):
+    normalizer = TorchNormalizer().fit(np.array([2.0, 5.0, 8.0]))
+    target = pd.Series([2, pd.NA, 8], dtype=target_dtype)
+
+    encoded = normalizer.transform(target)
+    expected = normalizer.transform(np.array([2.0, np.nan, 8.0]))
+    assert encoded.dtype == expected_dtype
+    np.testing.assert_allclose(
+        encoded.to_numpy(dtype=np.float64, na_value=np.nan), expected
+    )
 
 
 def test_TorchNormalizer_dtype_consistency():
