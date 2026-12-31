@@ -81,6 +81,10 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew install libomp  # https://github.com/pytorch/pytorch/issues/20030
+          # torch 2.16.0 breaks CPU nn.LSTM inference with batch size 1 on Apple Silicon,
+          # https://github.com/pytorch/pytorch/issues/210121 - remove once fixed upstream
+          echo "torch<2.16" > "$RUNNER_TEMP/constraints.txt"
+          echo "PIP_CONSTRAINT=$RUNNER_TEMP/constraints.txt" >> "$GITHUB_ENV"
 
       - name: Get full Python version
         id: full-python-version
