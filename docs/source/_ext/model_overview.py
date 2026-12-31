@@ -30,18 +30,14 @@ _CAPABILITY_TAGS = [
 def _clean_model_name(class_name):
     """Derive a clean display name from the registry class name.
 
-    Strips ``_pkg_v2`` and ``_pkg`` suffixes introduced by the packaging
-    layer so that the table shows the canonical model name instead of the
-    internal wrapper name.
+    Strips the v1 ``_pkg`` suffix so the table shows the canonical model name
+    instead of the registry class name. v2 registry names are returned as-is.
 
     Examples
     --------
-    ``TFT_pkg``       -> ``TFT``
-    ``DLinear_pkg_v2`` -> ``DLinear_v2``
-    ``TFT_pkg_v2``    -> ``TFT_v2``
+    ``TFT_pkg``           -> ``TFT``
+    ``PatchTSTForecaster`` -> ``PatchTSTForecaster``
     """
-    if class_name.endswith("_pkg_v2"):
-        return class_name[: -len("_pkg_v2")] + "_v2"
     if class_name.endswith("_pkg"):
         return class_name[: -len("_pkg")]
     return class_name
@@ -66,8 +62,9 @@ def _object_type_to_version(object_type):
 def _model_class_for_link(klass):
     """Return the implementation class that docs links should target.
 
-    Registry entries are package wrapper classes. When possible, resolve the
-    underlying model class so generated links lead to the model implementation.
+    Registry entries include v1 ``_pkg`` and v2 ``Forecaster`` classes. When
+    possible, resolve the underlying model class so links lead to its
+    implementation.
     """
     get_cls = getattr(klass, "get_cls", None)
     if get_cls is None:
@@ -114,7 +111,7 @@ def _get_model_rows():
         if not model_name:
             continue
 
-        # Build the clean display name (strip _pkg / _pkg_v2 suffixes)
+        # Build the clean display name from the v1 _pkg name; v2 names stay as-is.
         display_name = _clean_model_name(klass.__name__)
 
         # Build the module path for cross-reference to the model implementation.
