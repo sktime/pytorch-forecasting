@@ -232,7 +232,13 @@ class EstimatorFixtureGenerator(BaseFixtureGenerator):
         else:
             return []
 
-        compatible_losses = self._get_compatible_losses_for_model(obj_meta)
+        from pytorch_forecasting.models.base._base_forecaster import BaseForecaster
+
+        meta_cls = obj_meta if isinstance(obj_meta, type) else type(obj_meta)
+        if issubclass(meta_cls, BaseForecaster):
+            compatible_losses = []
+        else:
+            compatible_losses = self._get_compatible_losses_for_model(obj_meta)
         if compatible_losses:
             base_params_list = obj_meta.get_base_test_params()
             all_train_kwargs, train_kwargs_names = self._generate_final_param_list(
