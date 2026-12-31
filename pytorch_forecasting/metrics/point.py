@@ -116,11 +116,37 @@ class MAE(MultiHorizonMetric):
 class CrossEntropy(MultiHorizonMetric):
     """
     Cross entropy loss for classification.
+
+    Parameters
+    ----------
+    weight : torch.Tensor or list of float or tuple of float, optional
+        A manual rescaling weight given to each class. If given, has to be
+        a 1D tensor or sequence of size ``C`` (number of classes).
+    **kwargs
+        Additional arguments passed to :class:`MultiHorizonMetric`.
     """
 
+    def __init__(
+        self,
+        weight: torch.Tensor | list[float] | tuple[float, ...] | None = None,
+        **kwargs,
+    ):
+        super().__init__(**kwargs)
+        if weight is not None:
+            weight = torch.as_tensor(weight, dtype=torch.float)
+        self.register_buffer("weight", weight)
+
     def loss(self, y_pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        weight = (
+            self.weight.to(device=y_pred.device, dtype=y_pred.dtype)
+            if self.weight is not None
+            else None
+        )
         loss = F.cross_entropy(
-            y_pred.view(-1, y_pred.size(-1)), target.view(-1), reduction="none"
+            y_pred.view(-1, y_pred.size(-1)),
+            target.view(-1),
+            weight=weight,
+            reduction="none",
         ).view(-1, target.size(-1))
         return loss
 

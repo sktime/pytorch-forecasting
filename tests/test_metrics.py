@@ -556,6 +556,53 @@ def test_CrossEntropyLoss():
     assert point_prediction.dtype == torch.int64
 
 
+def test_CrossEntropyLoss_with_weight():
+    from pytorch_forecasting.metrics import CrossEntropy
+
+    torch.manual_seed(0)
+    batch_size = 3
+    n_timesteps = 5
+    n_classes = 3
+
+    target = torch.zeros((batch_size, n_timesteps), dtype=torch.long)
+    y_pred = torch.randn((batch_size, n_timesteps, n_classes))
+
+    weights = torch.tensor([2.5, 1.0, 0.5])
+    loss_weighted = CrossEntropy(weight=weights)
+    loss_unweighted = CrossEntropy()
+
+    res_weighted = loss_weighted(y_pred, target)
+    res_unweighted = loss_unweighted(y_pred, target)
+    expected = torch.nn.functional.cross_entropy(
+        y_pred.view(-1, n_classes),
+        target.view(-1),
+        weight=weights,
+        reduction="none",
+    ).mean()
+    assert torch.allclose(res_weighted, expected)
+    assert torch.allclose(res_weighted, 2.5 * res_unweighted)
+
+    # Mixed classes match unreduced weighted cross_entropy mean
+    mixed_target = torch.randint(0, n_classes, (batch_size, n_timesteps))
+    expected_mixed = torch.nn.functional.cross_entropy(
+        y_pred.view(-1, n_classes),
+        mixed_target.view(-1),
+        weight=weights,
+        reduction="none",
+    ).mean()
+    assert torch.allclose(loss_weighted(y_pred, mixed_target), expected_mixed)
+
+    # Sequence input and float64 dtype support
+    loss_list = CrossEntropy(weight=[1.0, 2.0, 3.0])
+    res_list = loss_list(y_pred.double(), target)
+    assert res_list.dtype == torch.float64
+
+    # Invalid weight length raises RuntimeError from F.cross_entropy
+    loss_bad = CrossEntropy(weight=[1.0, 2.0])
+    with pytest.raises(RuntimeError):
+        loss_bad(y_pred, target)
+
+
 def test_MASE():
     batch_size = 4
     encoder_length = 10
