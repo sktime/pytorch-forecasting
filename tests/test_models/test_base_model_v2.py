@@ -3,6 +3,7 @@ import warnings
 import pytest
 import torch
 
+from pytorch_forecasting._registry import all_objects
 from pytorch_forecasting.metrics import MAE
 from pytorch_forecasting.models.base._base_model_v2 import BaseModel
 
@@ -122,3 +123,13 @@ def test_optimizer_instance():
     model.optimizer = opt
     cfg = model.configure_optimizers()
     assert cfg["optimizer"] is opt
+
+
+def test_forecaster_linkage_all_v2_models():
+    """Every v2 model resolves ``forecaster`` and drops v1 ``pkg``."""
+    forecasters = all_objects(object_types="forecaster_pytorch_v2")
+    assert len(forecasters) > 0
+    for _, forecaster_cls in forecasters:
+        model_cls = forecaster_cls.get_cls()
+        assert model_cls.forecaster is forecaster_cls
+        assert not hasattr(model_cls, "pkg")
