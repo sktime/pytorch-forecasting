@@ -15,6 +15,7 @@ from pytorch_forecasting.tests.test_all_estimators import (
     EstimatorPackageConfig,
 )
 from pytorch_forecasting.tests.test_all_v2._test_integration import _integration
+from pytorch_forecasting.tests.test_all_v2._test_metadata import _check_metadata
 from pytorch_forecasting.tests.test_all_v2.utils import _setup_forecaster_and_data
 
 # whether to test only estimators from modules that are changed w.r.t. main
@@ -44,6 +45,16 @@ class TestAllPtForecastersV2(EstimatorPackageConfig, EstimatorFixtureGenerator):
         )
 
         _integration(forecaster, test_data, dm_cfg)
+
+        shutil.rmtree(tmp_path, ignore_errors=True)
+
+    def test_metadata(self, object_forecaster, trainer_kwargs, tmp_path):
+        """Test that datamodule metadata matches batch shapes and initialises model."""
+        forecaster, test_data, _ = _setup_forecaster_and_data(
+            object_forecaster, trainer_kwargs, tmp_path
+        )
+
+        _check_metadata(forecaster, test_data)
 
         shutil.rmtree(tmp_path, ignore_errors=True)
 
