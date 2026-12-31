@@ -18,7 +18,7 @@ class SpacetimeformerForecaster(BaseForecaster):
         "info:compute": 3,
         "info:y_type": ["numeric"],
         "capability:exogenous": True,
-        "capability:multivariate": True,
+        "capability:multivariate": False,
         "capability:pred_int": False,
         "capability:flexible_history_length": False,
         "capability:cold_start": False,

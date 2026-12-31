@@ -1,3 +1,4 @@
+import pytest
 import torch
 
 from pytorch_forecasting.metrics import MAE
@@ -22,7 +23,7 @@ def test_spacetimeformer_forward_shape():
     assert out["prediction"].shape == (4, 2, 1)
 
 
-def test_spacetimeformer_multivariate_forward_shape():
+def test_spacetimeformer_multivariate_raises():
     metadata = {
         "max_encoder_length": 6,
         "max_prediction_length": 2,
@@ -30,11 +31,5 @@ def test_spacetimeformer_multivariate_forward_shape():
         "decoder_cont": 2,
         "target": 3,
     }
-    model = Spacetimeformer(metadata=metadata, loss=MAE(), d_model=16, n_heads=2)
-    batch = {
-        "target_past": torch.randn(4, 6, 3),
-        "encoder_cont": torch.randn(4, 6, 2),
-        "decoder_cont": torch.randn(4, 2, 2),
-    }
-    out = model(batch)
-    assert out["prediction"].shape == (4, 2, 3)
+    with pytest.raises(ValueError, match="single-target"):
+        Spacetimeformer(metadata=metadata, loss=MAE(), d_model=16, n_heads=2)

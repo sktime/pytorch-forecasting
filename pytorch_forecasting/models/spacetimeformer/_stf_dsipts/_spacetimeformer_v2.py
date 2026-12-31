@@ -33,6 +33,11 @@ class Spacetimeformer(BaseModel):
         self.past_channels = metadata["encoder_cont"]
         self.future_channels = metadata["decoder_cont"]
         self.output_channels = metadata["target"]
+        if self.output_channels > 1:
+            raise ValueError(
+                "Spacetimeformer v2 currently supports single-target forecasting only "
+                f"(got target={self.output_channels})."
+            )
 
         # Spatiotemporal embeddings: value + time covariates + variable ID
         self.val_emb = nn.Linear(1, d_model)
