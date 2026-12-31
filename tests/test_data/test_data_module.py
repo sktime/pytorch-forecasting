@@ -183,6 +183,37 @@ def test_create_windows(data_module):
         assert window[3] == data_module.max_prediction_length
 
 
+@pytest.mark.parametrize(
+    "min_prediction_idx, first_prediction_idx",
+    [(None, 10), (0, 10), (10, 10), (11, 11), (20, 20), (38, 38)],
+)
+def test_min_prediction_idx(min_prediction_idx, first_prediction_idx):
+    """Windows predict every position from ``min_prediction_idx`` to the series end."""
+    dm = EncoderDecoderTimeSeriesDataModule(
+        time_series=make_timeseries(seed=0, num_groups=1, seq_length=40),
+        max_encoder_length=10,
+        max_prediction_length=2,
+        min_prediction_idx=min_prediction_idx,
+    )
+    dm.setup("predict")
+
+    starts = [x["prediction_start_idx"].item() for x, _ in dm.predict_dataset]
+    assert starts == list(range(first_prediction_idx, 39))
+
+
+def test_min_prediction_idx_beyond_last_window():
+    """No windows are created if no full prediction fits after the index."""
+    dm = EncoderDecoderTimeSeriesDataModule(
+        time_series=make_timeseries(seed=0, num_groups=1, seq_length=40),
+        max_encoder_length=10,
+        max_prediction_length=2,
+        min_prediction_idx=39,
+    )
+    dm.setup("predict")
+
+    assert len(dm.predict_windows) == 0
+
+
 def test_dataloader_creation(data_module):
     """Test that dataloaders are created correctly.
 

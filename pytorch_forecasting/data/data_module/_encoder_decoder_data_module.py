@@ -63,7 +63,8 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
         Minimum length of the decoder output sequence.
         Defaults to `max_prediction_length` if not specified.
     min_prediction_idx : Optional[int], default=None
-        Minimum index from which predictions start.
+        Minimum index from which predictions start, as a position within each
+        series. Windows that would predict earlier positions are left out.
     allow_missing_timesteps : bool, default=False
         Whether to allow missing timesteps in the dataset.
     add_relative_time_idx : bool, default=False
@@ -942,10 +943,9 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
             if sequence_length < self.max_encoder_length + self.max_prediction_length:
                 continue
 
-            effective_min_prediction_idx = (
-                self.min_prediction_idx
-                if self.min_prediction_idx is not None
-                else self.max_encoder_length
+            # the first prediction needs a full encoder window before it
+            effective_min_prediction_idx = max(
+                self.min_prediction_idx or 0, self.max_encoder_length
             )
 
             max_prediction_idx = sequence_length - self.max_prediction_length + 1
@@ -954,7 +954,8 @@ class EncoderDecoderTimeSeriesDataModule(BaseTimeSeriesDataModule):
                 continue
 
             for start_idx in range(
-                0, max_prediction_idx - effective_min_prediction_idx
+                effective_min_prediction_idx - self.max_encoder_length,
+                max_prediction_idx - self.max_encoder_length,
             ):
                 if (
                     start_idx + self.max_encoder_length + self.max_prediction_length
