@@ -45,8 +45,8 @@ One example of using :py:class:`~data.timeseries.TimeSeriesDataSet` and models i
 
     import lightning.pytorch as pl
     from lightning.pytorch.callbacks import EarlyStopping, LearningRateMonitor
-    from lightning.pytorch.tuner import Tuner
     from pytorch_forecasting import TimeSeriesDataSet, TemporalFusionTransformer
+    from pytorch_forecasting.tuning import Tuner
 
     # load data
     data = ...
@@ -117,6 +117,33 @@ One example of using :py:class:`~data.timeseries.TimeSeriesDataSet` and models i
     trainer.fit(
         tft, train_dataloaders=train_dataloader, val_dataloaders=val_dataloader,
     )
+
+.. _resume-from-checkpoint:
+
+Resuming from a checkpoint
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To resume training, pass the checkpoint to ``trainer.fit`` as ``ckpt_path``. With ``lightning`` 2.6
+or later, also pass ``weights_only=False``:
+
+.. code-block:: python
+
+    trainer.fit(
+        tft,
+        train_dataloaders=train_dataloader,
+        val_dataloaders=val_dataloader,
+        ckpt_path="path/to/checkpoint.ckpt",
+        weights_only=False,
+    )
+
+Without it, loading fails with an ``UnpicklingError``, because checkpoints of v1 models also contain
+Python objects such as the fitted encoders and normalizers of the dataset. The same applies to
+``trainer.validate`` and ``trainer.test``.
+
+.. warning::
+
+    Only use ``weights_only=False`` with checkpoints from a source you trust. Loading such a
+    checkpoint can execute arbitrary code.
 
 
 Selecting an architecture
