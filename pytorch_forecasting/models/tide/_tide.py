@@ -150,7 +150,9 @@ class TiDEModel(BaseModelWithCovariates):
         dropout (float): Dropout probability for fully connected layers. Defaults to 0.1.
         output_size (Union[int, List[int]]): number of outputs for each target, e.g. the number of quantiles for
             :py:class:`~pytorch_forecasting.metrics.QuantileLoss`. Inferred from the loss by ``from_dataset()``.
-            Defaults to 1.
+            Defaults to 1. Earlier versions ignored this parameter and always used one output for each target.
+            If a checkpoint of such a model fails to load because of a size mismatch, pass ``output_size=1`` to
+            ``load_from_checkpoint()``, and retrain the model to get separate outputs.
         static_categoricals (List[str]): names of static categorical variables
         static_reals (List[str]): names of static continuous variables
         time_varying_categoricals_encoder (List[str]): names of categorical variables for encoder
