@@ -11,6 +11,14 @@ class _BasePtObject_common(_BaseObject):
     This class points to model objects and contains metadata as tags.
     """
 
+    _tags = {
+        "capability:exogenous": False,
+        "capability:multivariate": False,
+        "capability:pred_int": False,
+        "capability:flexible_history_length": False,
+        "capability:cold_start": False,
+    }
+
     @classmethod
     def get_cls(cls):
         """Get model class."""

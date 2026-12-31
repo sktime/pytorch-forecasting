@@ -414,7 +414,7 @@ class capability__exogenous(_BaseTag):
 
     Default
     -------
-    No default. An undeclared tag reads back as ``None``, not ``False``.
+    ``False``, inherited from ``_BasePtObject_common``.
 
     Effect
     ------
@@ -442,7 +442,7 @@ class capability__multivariate(_BaseTag):
 
     Default
     -------
-    No default. An undeclared tag reads back as ``None``, not ``False``.
+    ``False``, inherited from ``_BasePtObject_common``.
 
     Effect
     ------
@@ -470,7 +470,7 @@ class capability__pred_int(_BaseTag):
 
     Default
     -------
-    No default. An undeclared tag reads back as ``None``, not ``False``.
+    ``False``, inherited from ``_BasePtObject_common``.
 
     Effect
     ------
@@ -498,7 +498,7 @@ class capability__flexible_history_length(_BaseTag):
 
     Default
     -------
-    No default. An undeclared tag reads back as ``None``, not ``False``.
+    ``False``, inherited from ``_BasePtObject_common``.
 
     Effect
     ------
@@ -527,7 +527,7 @@ class capability__cold_start(_BaseTag):
 
     Default
     -------
-    No default. An undeclared tag reads back as ``None``, not ``False``.
+    ``False``, inherited from ``_BasePtObject_common``.
 
     Effect
     ------
