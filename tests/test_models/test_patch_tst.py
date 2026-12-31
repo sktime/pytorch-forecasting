@@ -24,7 +24,7 @@ def _expected_fwd_shape(batch_size, prediction_length, loss):
         return (batch_size, prediction_length, n_quantiles)
     elif isinstance(loss, MultiLoss):
         shapes = []
-        for single_loss in loss.losses:
+        for single_loss in loss.metrics:
             if isinstance(single_loss, QuantileLoss):
                 n_quantiles = len(single_loss.quantiles)
                 shapes.append((batch_size, prediction_length, n_quantiles))
@@ -305,96 +305,96 @@ def test_no_exogenous_variables():
     assert predictions.output.ndim == 2
 
 
-@pytest.mark.skipif(
-    True, reason="Skipping due to incompatibility with current model outputs."
-)
-def test_model_forward_output(dataloaders_with_covariates):
-    train_dataloader = dataloaders_with_covariates["train"]
-    val_dataloader = dataloaders_with_covariates["val"]
+def test_model_forward_output(dataloaders_with_covariates, dataloaders_multi_target):
+    """Verify forward output shapes and loss compatibility for single/multi-target."""
+    # Isolate CPU RNG state so enabling this test does not shift global seeds
+    # for downstream unseeded estimator integration tests.
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(23)
+        single_train_dl = dataloaders_with_covariates["train"]
+        single_val_dl = dataloaders_with_covariates["val"]
+        single_dataset = single_train_dl.dataset
+        x_single, y_single = next(iter(single_val_dl))
 
-    dataset = train_dataloader.dataset
-    batch = next(iter(val_dataloader))
-    x, y = batch
+        batch_size_single = x_single["encoder_cont"].shape[0]
+        pred_len_single = single_dataset.max_prediction_length
 
-    batch_size = x["encoder_cont"].shape[0]
-    prediction_length = dataset.max_prediction_length
+        for single_loss in (MAE(), QuantileLoss(quantiles=[0.1, 0.5, 0.9])):
+            model = PatchTST.from_dataset(
+                single_dataset,
+                patch_len=2,
+                stride=2,
+                d_model=16,
+                n_heads=2,
+                e_layers=1,
+                loss=single_loss,
+            )
+            with torch.no_grad():
+                prediction = model(x_single)["prediction"]
+            expected_shape = _expected_fwd_shape(
+                batch_size=batch_size_single,
+                prediction_length=pred_len_single,
+                loss=single_loss,
+            )
+            assert prediction.shape == expected_shape
+            assert torch.isfinite(prediction).all()
+            assert torch.isfinite(model.loss(prediction, y_single))
 
-    loss = MAE()
-    model = PatchTST.from_dataset(
-        dataset,
-        patch_len=2,
-        stride=2,
-        d_model=16,
-        n_heads=2,
-        e_layers=1,
-        loss=loss,
-    )
+        # MultiLoss requires a multi-target dataset; single-target raises.
+        with pytest.raises(AssertionError, match="MultiLoss not compatible"):
+            PatchTST.from_dataset(
+                single_dataset,
+                patch_len=2,
+                stride=2,
+                d_model=16,
+                n_heads=2,
+                e_layers=1,
+                loss=MultiLoss([MAE(), MAE()]),
+            )
 
-    with torch.no_grad():
-        output = model(x)
+        multi_train_dl = dataloaders_multi_target["train"]
+        multi_val_dl = dataloaders_multi_target["val"]
+        multi_dataset = multi_train_dl.dataset
+        x_multi, y_multi = next(iter(multi_val_dl))
 
-    prediction = output["prediction"]
-    expected_shape = _expected_fwd_shape(
-        batch_size=batch_size,
-        prediction_length=prediction_length,
-        loss=loss,
-    )
+        batch_size_multi = x_multi["encoder_cont"].shape[0]
+        pred_len_multi = multi_dataset.max_prediction_length
 
-    assert (
-        prediction.shape == expected_shape
-    ), f"Expected output shape {expected_shape}, but got {prediction.shape}"
-
-    quantile_loss = QuantileLoss(quantiles=[0.1, 0.5, 0.9])
-    model_quantile = PatchTST.from_dataset(
-        dataset,
-        patch_len=2,
-        stride=2,
-        d_model=16,
-        n_heads=2,
-        e_layers=1,
-        loss=quantile_loss,
-    )
-
-    with torch.no_grad():
-        output_quantile = model_quantile(x)
-    prediction_quantile = output_quantile["prediction"]
-    expected_shape_quantile = _expected_fwd_shape(
-        batch_size=batch_size,
-        prediction_length=prediction_length,
-        loss=quantile_loss,
-    )
-    assert (
-        prediction_quantile.shape == expected_shape_quantile
-    ), f"Expected {expected_shape_quantile}, got {prediction_quantile.shape}"
-
-    multi_loss = MultiLoss([MAE(), MAE()])
-    model_multi = PatchTST.from_dataset(
-        dataset,
-        patch_len=2,
-        stride=2,
-        d_model=16,
-        n_heads=2,
-        e_layers=1,
-        loss=multi_loss,
-    )
-
-    with torch.no_grad():
-        output_multi = model_multi(x)
-
-    prediction_multi = output_multi["prediction"]
-    expected_shapes_multi = _expected_fwd_shape(
-        batch_size, prediction_length, multi_loss
-    )
-
-    assert isinstance(prediction_multi, list)
-    assert len(prediction_multi) == len(expected_shapes_multi)
-
-    for i, (pred_tensor, expected_shape) in enumerate(
-        zip(prediction_multi, expected_shapes_multi)
-    ):
-        assert (
-            pred_tensor.shape == expected_shape
-        ), f"MultiLoss target {i}: Expected {expected_shape}, got {pred_tensor.shape}"
+        multi_losses = (
+            MultiLoss([MAE(), MAE()]),
+            MultiLoss(
+                [
+                    QuantileLoss(quantiles=[0.1, 0.5, 0.9]),
+                    QuantileLoss(quantiles=[0.1, 0.5, 0.9]),
+                ]
+            ),
+            MultiLoss([MAE(), QuantileLoss(quantiles=[0.1, 0.5, 0.9])]),
+        )
+        for multi_loss in multi_losses:
+            model_multi = PatchTST.from_dataset(
+                multi_dataset,
+                patch_len=2,
+                stride=2,
+                d_model=16,
+                n_heads=2,
+                e_layers=1,
+                loss=multi_loss,
+            )
+            with torch.no_grad():
+                prediction_multi = model_multi(x_multi)["prediction"]
+            expected_shapes_multi = _expected_fwd_shape(
+                batch_size_multi, pred_len_multi, multi_loss
+            )
+            assert isinstance(prediction_multi, list)
+            assert len(prediction_multi) == len(expected_shapes_multi)
+            for idx, (pred_tensor, expected_shape) in enumerate(
+                zip(prediction_multi, expected_shapes_multi)
+            ):
+                assert (
+                    pred_tensor.shape == expected_shape
+                ), f"Target {idx}: expected {expected_shape}, got {pred_tensor.shape}"
+                assert torch.isfinite(pred_tensor).all()
+            assert torch.isfinite(model_multi.loss(prediction_multi, y_multi))
 
 
 def test_non_divisible_sequence_length():
