@@ -9,6 +9,7 @@ from pytorch_forecasting.models.base import (
     BaseModelWithCovariates,
 )
 from pytorch_forecasting.models.baseline import Baseline
+from pytorch_forecasting.models.crossformer import Crossformer, CrossformerForecaster
 from pytorch_forecasting.models.deepar import DeepAR
 from pytorch_forecasting.models.frets import FreTS, FreTSForecaster
 from pytorch_forecasting.models.mlp import DecoderMLP
@@ -65,4 +66,6 @@ __all__ = [
     "ModernTCN",
     "FreTS",
     "FreTSForecaster",
+    "Crossformer",
+    "CrossformerForecaster",
 ]
