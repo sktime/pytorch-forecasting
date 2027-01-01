@@ -37,6 +37,9 @@ class NHiTS_v2(BaseModel):
     n_layers : int or list of int, default=2
         Number of fully-connected layers per block.
         If int, the same value is used for all stacks.
+        Older checkpoints used two hidden layers regardless of this setting.
+        To restore those weights, pass ``n_layers=2`` and the original
+        ``metadata`` to ``NHiTS_v2.load_from_checkpoint``.
     hidden_size : int, default=512
         Width of the fully-connected layers inside each block.
     pooling_sizes : list of int, optional
@@ -191,7 +194,7 @@ class NHiTS_v2(BaseModel):
         # NHiTSModule expects hidden_size as a nested list of shape
         # [n_stacks, n_layers_per_block], where each value is the MLP layer width.
         # This is different from the hidden_size parameter above, which is a single int.
-        hidden_size_per_stack = n_stacks * [2 * [hidden_size]]
+        hidden_size_per_stack = [[hidden_size] * depth for depth in n_layers]
 
         self.model = NHiTSModule(
             context_length=self.context_length,

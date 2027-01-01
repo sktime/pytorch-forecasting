@@ -157,6 +157,9 @@ class NHiTS(BaseModelWithCovariates):
         n_layers : int or list of int, default=2
             Number of layers per block or list of number of
             layers used by blocks in each stack (i.e. length of stacks).
+            Older checkpoints used two hidden layers even when configured
+            otherwise. To restore those weights, pass ``n_layers=2`` to
+            ``NHiTS.load_from_checkpoint``.
         pooling_sizes : list of int, optional
             List of pooling sizes for input for each stack,
             i.e. higher means more smoothing of input. Using an ordering of higher to lower in the list
@@ -322,7 +325,7 @@ class NHiTS(BaseModelWithCovariates):
             static_hidden_size=self.hparams.static_hidden_size,
             n_blocks=self.hparams.n_blocks,
             n_layers=self.hparams.n_layers,
-            hidden_size=self.n_stacks * [2 * [self.hparams.hidden_size]],
+            hidden_size=[[hidden_size] * depth for depth in n_layers],
             pooling_sizes=self.hparams.pooling_sizes,
             downsample_frequencies=self.hparams.downsample_frequencies,
             pooling_mode=self.hparams.pooling_mode,
