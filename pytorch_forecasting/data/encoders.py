@@ -1280,12 +1280,12 @@ class GroupNormalizer(TorchNormalizer):
             groups = tuple(groups)
         if group_names is None:
             group_names = self._groups
-        else:
-            # filter group names
-            group_names = [name for name in group_names if name in self._groups]
-        assert len(group_names) == len(
-            self._groups
+        assert set(self._groups).issubset(
+            group_names
         ), "Passed groups and fitted do not match"
+        # select passed groups in the order in which they were fitted
+        groups = tuple(groups[group_names.index(name)] for name in self._groups)
+        group_names = self._groups
 
         if len(self._groups) == 0:
             params = np.array([self.norm_["center"], self.norm_["scale"]])
@@ -1349,10 +1349,9 @@ class GroupNormalizer(TorchNormalizer):
             ]
             norm = np.power(np.stack(norm, axis=1), 1.0 / len(self._groups))
         else:
+            # reindex keeps the row order, while join sorts the rows in pandas<2.2
             norm = (
-                X[self._groups]
-                .set_index(self._groups)
-                .join(self.norm_)
+                self.norm_.reindex(X[self._groups].set_index(self._groups).index)
                 .fillna(self.missing_)
                 .to_numpy()
             )

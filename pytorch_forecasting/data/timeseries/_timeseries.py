@@ -1074,6 +1074,23 @@ class TimeSeriesDataSet(Dataset):
         """
         obj = torch.load(fname, weights_only=weights_only)
         assert isinstance(obj, cls), f"Loaded file is not of class {cls}"
+        if not hasattr(obj, "_normalizer_groups"):
+            # Older datasets only stored the encoders. Map observed series IDs
+            # back to labels before applying the group column's own encoding.
+            obj._normalizer_groups = {}
+            for i, name in enumerate(obj.group_ids):
+                encoder = obj.get_transformer(name, group_id=True)
+                labels = {code: label for label, code in encoder.classes_.items()}
+                codes = obj.data["groups"][:, i].unique().tolist()
+                values = [labels[code] for code in codes]
+                # Preprocessing fits the normalizer before encoding targets.
+                if (
+                    isinstance(obj.target_normalizer, GroupNormalizer | MultiNormalizer)
+                    and name not in obj.target_names
+                    and name not in obj.lagged_targets
+                ):
+                    values = obj.transform_values(name, values)
+                obj._normalizer_groups[name] = dict(zip(codes, values))
         return obj
 
     def _preprocess_data(self, data: pd.DataFrame) -> pd.DataFrame:
@@ -1161,6 +1178,13 @@ class TimeSeriesDataSet(Dataset):
                     inverse=False,
                     ignore_na=name in self.lagged_variables,
                 )
+
+        # target normalizer is fitted on group columns, which can be encoded
+        # differently from the group ids
+        self._normalizer_groups = {
+            name: data.drop_duplicates(group_name).set_index(group_name)[name].to_dict()
+            for name, group_name in self._group_ids_mapping.items()
+        }
 
         # save special variables
         assert (
@@ -2144,7 +2168,13 @@ class TimeSeriesDataSet(Dataset):
         else:
             weight = self.data["weight"][idx_slice].clone()
         # get target scale in the form of a list
-        target_scale = self.target_normalizer.get_parameters(groups, self.group_ids)
+        normalizer_groups = [
+            self._normalizer_groups[name][group]
+            for name, group in zip(self.group_ids, groups.tolist())
+        ]
+        target_scale = self.target_normalizer.get_parameters(
+            normalizer_groups, self.group_ids
+        )
         if not isinstance(self.target_normalizer, MultiNormalizer):
             target_scale = [target_scale]
 

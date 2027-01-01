@@ -179,6 +179,45 @@ def test_GroupNormalizer_single_observation_group(scale_by_group):
     assert torch.isclose(decoded, torch.tensor(data.b.iloc[-1]), atol=1e-5).all()
 
 
+@pytest.fixture
+def data_with_two_groups():
+    """Unsorted data, where each combination of groups is on a different scale."""
+    return pd.DataFrame(
+        dict(
+            a=[1, 0, 0, 1, 1, 0, 0, 1],
+            b=[0, 1, 0, 1, 0, 0, 1, 1],
+            y=[101.0, 11.0, 1.0, 1001.0, 104.0, 2.0, 13.0, 1005.0],
+        )
+    )
+
+
+@pytest.mark.parametrize("groups", [["a", "b"], ["a"], ["b"], ["b", "a"]])
+def test_GroupNormalizer_norm_keeps_row_order(data_with_two_groups, groups):
+    """Each row must be normalized with the parameters of its own group."""
+    data = data_with_two_groups
+    normalizer = GroupNormalizer(groups=groups).fit(data["y"], data)
+
+    expected = data.groupby(groups)["y"].transform("mean")
+    np.testing.assert_allclose(normalizer.get_norm(data)[:, 0], expected)
+
+
+@pytest.mark.parametrize("scale_by_group", [False, True])
+@pytest.mark.parametrize("groups", [["a", "b"], ["a"], ["b"], ["b", "a"]])
+def test_GroupNormalizer_parameters_match_norm(
+    data_with_two_groups, groups, scale_by_group
+):
+    """``get_parameters`` must return the parameters which ``transform`` applies."""
+    data = data_with_two_groups
+    normalizer = GroupNormalizer(groups=groups, scale_by_group=scale_by_group)
+    normalizer.fit(data["y"], data)
+
+    params = [
+        normalizer.get_parameters(ids, ["a", "b"])
+        for ids in data[["a", "b"]].to_numpy().tolist()
+    ]
+    np.testing.assert_allclose(params, normalizer.get_norm(data))
+
+
 def test_EncoderNormalizer_with_limited_history():
     data = torch.rand(100)
     normalizer = EncoderNormalizer(max_length=[1, 2]).fit(data)
