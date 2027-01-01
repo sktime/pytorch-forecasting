@@ -3,8 +3,45 @@ import shutil
 import lightning.pytorch as pl
 from lightning.pytorch.callbacks import EarlyStopping
 from lightning.pytorch.loggers import TensorBoardLogger
+import pytest
+import torch
 
+from pytorch_forecasting.layers._kan._utils import curve2coef
 from pytorch_forecasting.models.nbeats._nbeatskan import NBeatsKAN
+
+
+def test_curve2coef_propagates_lstsq_error(monkeypatch):
+    error = torch.linalg.LinAlgError("boom")
+
+    def raise_lstsq_error(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(torch.linalg, "lstsq", raise_lstsq_error)
+    x_eval = torch.tensor([[-0.5], [0.0], [0.5]])
+    y_eval = torch.zeros(3, 1, 1)
+    grid = torch.tensor([[-1.5, -0.9, -0.3, 0.3, 0.9, 1.5]])
+
+    with pytest.raises(torch.linalg.LinAlgError, match="boom") as exc_info:
+        curve2coef(x_eval, y_eval, grid, k=1)
+
+    assert exc_info.value is error
+
+
+def test_curve2coef_returns_finite_coefficients():
+    in_dim = 2
+    out_dim = 3
+    k = 1
+    grid = torch.tensor([[-1.5, -0.9, -0.3, 0.3, 0.9, 1.5]]).expand(in_dim, -1)
+    x_eval = torch.linspace(-0.8, 0.8, steps=8).unsqueeze(1).expand(-1, in_dim)
+    y_eval = torch.arange(8 * in_dim * out_dim, dtype=torch.float32).reshape(
+        8, in_dim, out_dim
+    )
+
+    coef = curve2coef(x_eval, y_eval, grid, k)
+
+    G = grid.shape[1] - 2 * k - 1
+    assert coef.shape == (in_dim, out_dim, G + k)
+    assert torch.isfinite(coef).all()
 
 
 def test_nbeats_kan_integration(dataloaders_fixed_window_without_covariates, tmp_path):

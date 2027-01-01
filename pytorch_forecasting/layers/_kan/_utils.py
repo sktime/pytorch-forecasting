@@ -122,10 +122,7 @@ def curve2coef(x_eval, y_eval, grid, k):
     mat = b_batch(x_eval, grid, k)
     mat = mat.permute(1, 0, 2)[:, None, :, :].expand(in_dim, out_dim, batch, n_coef)
     y_eval = y_eval.permute(1, 2, 0).unsqueeze(dim=3)
-    try:
-        coef = torch.linalg.lstsq(mat, y_eval).solution[:, :, :, 0]
-    except Exception as e:
-        print(f"lstsq failed with error: {e}")
+    coef = torch.linalg.lstsq(mat, y_eval).solution[:, :, :, 0]
 
     return coef
 
