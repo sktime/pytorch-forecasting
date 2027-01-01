@@ -153,7 +153,6 @@ class xLSTMTime(AutoRegressiveBaseModel):
             )
 
         self.output_linear = nn.Linear(hidden_size, output_size)
-        self.instance_norm = nn.InstanceNorm1d(output_size)
 
     def forward(
         self,
@@ -180,23 +179,9 @@ class xLSTMTime(AutoRegressiveBaseModel):
             hidden_states = self.lstm.init_hidden(batch_size, device=x.device)
 
         x = x.transpose(0, 1)
-        output, hidden_states = self.lstm(x, *hidden_states)
-
-        if isinstance(output, tuple):
-            output = output[0]
-
-        if output.dim() == 2:
-            output = output.unsqueeze(0)
-
-        output = self.output_linear(output)
-
-        output = output.transpose(1, 2)
-        output = self.instance_norm(output)
-        output = output.transpose(1, 2)
-
-        output = output[0, ..., : self.hparams.output_size]
-        output = output.unsqueeze(-1)
-        return self.to_network_output(prediction=output)
+        output, _ = self.lstm(x, *hidden_states)
+        prediction = self.output_linear(output).unsqueeze(-1)
+        return self.to_network_output(prediction=prediction)
 
     @classmethod
     def from_dataset(cls, dataset, **kwargs):

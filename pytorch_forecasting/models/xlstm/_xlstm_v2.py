@@ -141,7 +141,6 @@ class xLSTMTime_v2(BaseModel):
             )
 
         self.output_linear = nn.Linear(self.hidden_size, self.output_size)
-        self.instance_norm = nn.InstanceNorm1d(self.output_size)
 
     def _encoder_features(self, x: dict[str, torch.Tensor]) -> torch.Tensor:
         """Build encoder input from covariates and past target values."""
@@ -181,28 +180,8 @@ class xLSTMTime_v2(BaseModel):
             hidden_states = self.lstm.init_hidden(batch_size, device=x.device)
 
         x = x.transpose(0, 1)
-        output, hidden_states = self.lstm(x, *hidden_states)
-
-        if isinstance(output, tuple):
-            output = output[0]
-
-        if output.dim() == 2:
-            output = output.unsqueeze(0)
-
-        output = self.output_linear(output)
-
-        output = output.transpose(1, 2)
-        output = self.instance_norm(output)
-        output = output.transpose(1, 2)
-
-        output = output[0, ..., : self.output_size]
-
-        # reshape to (batch, horizon, n_quantiles) when using QuantileLoss
-        if self.n_quantiles > 1:
-            prediction = output.view(
-                batch_size, self.max_prediction_length, self.n_quantiles
-            )
-        else:
-            prediction = output.unsqueeze(-1)
-
+        output, _ = self.lstm(x, *hidden_states)
+        prediction = self.output_linear(output).reshape(
+            batch_size, self.max_prediction_length, self.n_quantiles
+        )
         return {"prediction": prediction}
