@@ -1672,7 +1672,14 @@ class BaseModel(InitialParameterRepresenterMixIn, LightningModule, TupleOutputMi
         Run inference / prediction.
 
         Args:
-            dataloader: dataloader, dataframe or dataset
+            data: A pandas DataFrame, a TimeSeriesDataSet, or a DataLoader wrapping
+                a TimeSeriesDataSet. For a DataFrame, the model uses its saved dataset
+                parameters to build a dataset in prediction mode. Include rows for
+                both the observed history and the forecast horizon. For each eligible
+                series, the last window uses ``max_prediction_length`` time steps
+                for the decoder and preceding history within the configured encoder
+                length bounds. A supplied dataset retains its existing windows.
+                A supplied DataLoader is used directly.
             mode: one of "prediction", "quantiles", or "raw", or tuple ``("raw", output_name)`` where output_name is
                 a name in the dictionary returned by ``forward()``
             return_index: if to return the prediction index (in the same order as the output, i.e. the row of the
