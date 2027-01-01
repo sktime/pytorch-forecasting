@@ -39,7 +39,7 @@ class BaseForecaster(_BasePtObject_v2):
     ----------
     trainer : lightning.Trainer, optional
         Each ``fit`` trains on a new trainer with this configuration. Defaults
-        to ``Trainer()``.
+        to ``Trainer(enable_checkpointing=False)``.
     datamodule : LightningDataModule, optional
         A configured but data-less datamodule; ``fit`` attaches the data with
         ``with_data``. Defaults to ``get_datamodule_cls()()``, or to the
@@ -192,7 +192,7 @@ class BaseForecaster(_BasePtObject_v2):
         if trainer is not None:
             return trainer
         if self.trainer is None:
-            return Trainer()
+            return Trainer(enable_checkpointing=False)
         return _clone_trainer(self.trainer)
 
     def _load_datamodule(self, data: TimeSeries) -> LightningDataModule:
@@ -237,10 +237,13 @@ class BaseForecaster(_BasePtObject_v2):
             validation data.
         trainer : lightning.Trainer, optional
             Used as-is for this call instead of a copy of the one given to
-            ``__init__``. A trainer whose fit loop has already finished will
-            not train again.
+            ``__init__``. When ``save_ckpt=True``, it must not already have a
+            conflicting ``ModelCheckpoint`` callback. A trainer whose fit loop
+            has already finished will not train again.
         save_ckpt : bool, default=True
             If True, save the best model checkpoint and the `datamodule_cfg`.
+            Raises ``ValueError`` if the trainer already has a conflicting
+            ``ModelCheckpoint`` callback.
         ckpt_dir : Union[str, Path], default="checkpoints"
             Directory to save artifacts.
         ckpt_kwargs : dict, optional
@@ -264,7 +267,6 @@ class BaseForecaster(_BasePtObject_v2):
         checkpoint_cb = None
         if save_ckpt:
             ckpt_dir = Path(ckpt_dir)
-            ckpt_dir.mkdir(parents=True, exist_ok=True)
             default_ckpt_kwargs = {
                 "dirpath": ckpt_dir,
                 "filename": "best-{epoch}-{step}",
@@ -275,9 +277,38 @@ class BaseForecaster(_BasePtObject_v2):
             if ckpt_kwargs:
                 default_ckpt_kwargs.update(ckpt_kwargs)
             checkpoint_cb = ModelCheckpoint(**default_ckpt_kwargs)
-            self.trainer_.callbacks.append(checkpoint_cb)
+            if any(
+                isinstance(callback, ModelCheckpoint)
+                and callback.state_key == checkpoint_cb.state_key
+                for callback in self.trainer_.callbacks
+            ):
+                raise ValueError(
+                    "Cannot use save_ckpt=True because the trainer already has "
+                    "a ModelCheckpoint callback with the same state key. Change "
+                    "its monitor or checkpoint interval, or call "
+                    "fit(..., save_ckpt=False)."
+                )
 
-        self.trainer_.fit(self.model, datamodule=self.datamodule_, **trainer_fit_kwargs)
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
+            trainer_callbacks = self.trainer_.callbacks
+            trainer_callbacks.append(checkpoint_cb)
+
+            try:
+                self.trainer_.fit(
+                    self.model, datamodule=self.datamodule_, **trainer_fit_kwargs
+                )
+            finally:
+                for callbacks in (trainer_callbacks, self.trainer_.callbacks):
+                    callbacks[:] = [
+                        callback
+                        for callback in callbacks
+                        if callback is not checkpoint_cb
+                    ]
+        else:
+            self.trainer_.fit(
+                self.model, datamodule=self.datamodule_, **trainer_fit_kwargs
+            )
+
         self._is_fitted = True
         if save_ckpt and checkpoint_cb:
             best_model_path = Path(checkpoint_cb.best_model_path)
