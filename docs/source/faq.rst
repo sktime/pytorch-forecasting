@@ -78,6 +78,11 @@ Training models
   the learning rate finder. To tune hyperparameters, the `optuna package <https://optuna.org/>`_
   is a great place to start with.
 
+* **Why does resuming training from a checkpoint fail with an UnpicklingError?**
+
+  With ``lightning`` 2.6 or later, ``weights_only=False`` has to be passed together with ``ckpt_path``.
+  See :ref:`Resuming from a checkpoint <resume-from-checkpoint>`.
+
 
 Interpreting models
 -------------------

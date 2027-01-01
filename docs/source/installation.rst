@@ -3,7 +3,7 @@ Installation
 
 ``pytorch-forecasting`` currently supports:
 
-* Python versions 3.10, 3.11, 3.12, 3.13 and 3.14.
+* Python versions 3.11, 3.12, 3.13, 3.14 and 3.15.
 * Operating systems : Linux, macOS, and Windows
 
 Installing pytorch-forecasting
@@ -105,7 +105,7 @@ Creating a fork and cloning the repository
 
     .. code:: bash
 
-      git clone git@github.com:<username>/sktime/pytorch-forecasting.git
+      git clone git@github.com:<username>/pytorch-forecasting.git
       cd pytorch-forecasting
 
     where :code:`<username>` is your GitHub username.
@@ -123,8 +123,8 @@ Creating a fork and cloning the repository
     .. code:: bash
 
       git remote -v
-      > origin    https://github.com/<username>/sktime/pytorch-forecasting.git (fetch)
-      > origin    https://github.com/<username>/sktime/pytorch-forecasting.git (push)
+      > origin    https://github.com/<username>/pytorch-forecasting.git (fetch)
+      > origin    https://github.com/<username>/pytorch-forecasting.git (push)
       > upstream  https://github.com/sktime/pytorch-forecasting.git (fetch)
       > upstream  https://github.com/sktime/pytorch-forecasting.git (push)
 
