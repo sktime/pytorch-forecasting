@@ -99,11 +99,16 @@ class _ArtifactModelCheckpoint(ModelCheckpoint):
     def __init__(self, save_fn, **kwargs):
         super().__init__(**kwargs)
         self._save_fn = save_fn
+        self._artifact_error: Exception | None = None
 
     def _save_checkpoint(self, trainer: Trainer, filepath: str) -> None:
         super()._save_checkpoint(trainer, filepath)
         if trainer.is_global_zero:
-            self._save_fn(Path(filepath))
+            try:
+                self._save_fn(Path(filepath))
+            except Exception as exc:
+                if self._artifact_error is None:
+                    self._artifact_error = exc
 
     def _remove_checkpoint(self, trainer: Trainer, filepath: str) -> None:
         super()._remove_checkpoint(trainer, filepath)
@@ -310,16 +315,18 @@ class BaseForecaster(_BasePtObject_v2):
                 "`fit` to be called first."
             )
 
-    def _build_model(self, metadata: dict):
+    def _build_model(self, metadata: dict, model_cfg: dict[str, Any] | None = None):
         """Instantiates the model, either from a checkpoint or from config."""
         model_cls = self.get_cls()
+        if model_cfg is None:
+            model_cfg = self._loaded_model_cfg if self.ckpt_path else self.model_cfg
         if self.ckpt_path:
             return model_cls.load_from_checkpoint(
                 self.ckpt_path,
                 metadata=metadata,
-                **copy.deepcopy(self._loaded_model_cfg),
+                **copy.deepcopy(model_cfg),
             )
-        return model_cls(**copy.deepcopy(self.model_cfg), metadata=metadata)
+        return model_cls(**copy.deepcopy(model_cfg), metadata=metadata)
 
     def _build_datamodule(self, data: TimeSeries) -> LightningDataModule:
         """Attach ``data`` to the configured datamodule, with no fitted transforms."""
@@ -436,7 +443,7 @@ class BaseForecaster(_BasePtObject_v2):
         _save_artifact_files(
             output_dir,
             checkpoint_path,
-            self.model_cfg,
+            self._loaded_model_cfg if self.ckpt_path else self.model_cfg,
             dm,
             self.datamodule_cfg,
         )
@@ -488,7 +495,10 @@ class BaseForecaster(_BasePtObject_v2):
         # the model is built only here, because only now are its input
         # shapes known - they come from the metadata of the data module
         metadata = datamodule.metadata
-        model = self._build_model(metadata)
+        candidate_model_cfg = (
+            self._loaded_model_cfg if self.ckpt_path else self.model_cfg
+        )
+        model = self._build_model(metadata, model_cfg=candidate_model_cfg)
 
         trainer_ = self._resolve_trainer(trainer)
         checkpoint_cb = None
@@ -505,7 +515,7 @@ class BaseForecaster(_BasePtObject_v2):
             if ckpt_kwargs:
                 default_ckpt_kwargs.update(ckpt_kwargs)
             checkpoint_cb = _ArtifactModelCheckpoint(
-                save_fn=_ArtifactWriter(self.model_cfg, datamodule),
+                save_fn=_ArtifactWriter(candidate_model_cfg, datamodule),
                 **default_ckpt_kwargs,
             )
             trainer_.callbacks.append(checkpoint_cb)
@@ -517,6 +527,8 @@ class BaseForecaster(_BasePtObject_v2):
         self.model = model
         self.trainer_ = trainer_
         self._is_fitted = True
+        if checkpoint_cb and checkpoint_cb._artifact_error is not None:
+            raise checkpoint_cb._artifact_error
         if save_ckpt and checkpoint_cb:
             best_model_path = Path(checkpoint_cb.best_model_path)
             print(f"Artifacts saved in: {best_model_path.parent}")

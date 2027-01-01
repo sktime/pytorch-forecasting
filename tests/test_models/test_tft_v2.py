@@ -777,6 +777,64 @@ def test_refit_artifacts_describe_new_datamodule(forecaster_for_test, tmp_path):
     pickle.dumps(checkpoint_cb)
 
 
+def test_checkpoint_refit_saves_effective_model_config(
+    forecaster_for_test, sample_pandas_data_for_test, tmp_path
+):
+    """A checkpoint-backed refit saves the config used to build its model."""
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    first_checkpoint = _fit_checkpoint_forecaster(
+        forecaster_for_test, data, tmp_path / "first"
+    )
+    loaded = TFTForecaster(
+        ckpt_path=first_checkpoint,
+        hidden_size=HIDDEN_SIZE_TEST + 1,
+        attention_head_size=ATTENTION_HEAD_SIZE_TEST + 1,
+    )
+    assert loaded.model_cfg["hidden_size"] != loaded._loaded_model_cfg["hidden_size"]
+
+    second_checkpoint = _fit_checkpoint_forecaster(
+        loaded, data, tmp_path / "second"
+    )
+
+    with open(
+        second_checkpoint.with_name(f"{second_checkpoint.stem}_model_cfg.pkl"), "rb"
+    ) as file:
+        saved_model_cfg = pickle.load(file)  # noqa: S301
+    reloaded = TFTForecaster(ckpt_path=second_checkpoint)
+
+    assert (
+        saved_model_cfg["hidden_size"] == loaded._loaded_model_cfg["hidden_size"]
+    )
+    assert (
+        saved_model_cfg["attention_head_size"]
+        == loaded._loaded_model_cfg["attention_head_size"]
+    )
+    assert reloaded.model.hidden_size == loaded._loaded_model_cfg["hidden_size"]
+
+
+def test_artifact_save_failure_publishes_successful_fit(
+    forecaster_for_test, sample_pandas_data_for_test, tmp_path, monkeypatch
+):
+    """A sidecar error is raised after the successful candidate is published."""
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    _fit_forecaster(forecaster_for_test, data)
+    previous_model = forecaster_for_test.model
+
+    def fail_to_save_artifacts(*args, **kwargs):
+        raise OSError("intentional artifact write failure")
+
+    monkeypatch.setattr(
+        "pytorch_forecasting.models.base._base_forecaster._save_artifact_files",
+        fail_to_save_artifacts,
+    )
+
+    with pytest.raises(OSError, match="intentional artifact write failure"):
+        _fit_checkpoint_forecaster(forecaster_for_test, data, tmp_path / "failed")
+
+    assert forecaster_for_test._is_fitted
+    assert forecaster_for_test.model is not previous_model
+
+
 def test_checkpoint_pruning_removes_only_matching_sidecars(tmp_path):
     checkpoint = tmp_path / "pruned.ckpt"
     retained_checkpoint = tmp_path / "retained.ckpt"
