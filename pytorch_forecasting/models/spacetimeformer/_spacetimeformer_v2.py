@@ -25,7 +25,7 @@ class Spacetimeformer(BaseModel):
         dropout_rate: float = 0.1,
         **kwargs,
     ) -> None:
-        super().__init__(loss=loss)
+        super().__init__(loss=loss, **kwargs)
         self.save_hyperparameters(ignore=["loss", "logging_metrics", "metadata"])
 
         self.past_steps = metadata["max_encoder_length"]
