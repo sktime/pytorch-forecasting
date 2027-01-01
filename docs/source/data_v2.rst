@@ -61,7 +61,7 @@ This is useful when applying an already configured data pipeline to another data
 
 Because different forecasting architectures require specific input shapes and structures (e.g., standard sequential batches vs. complex encoder-decoder structures), there are several different types of DataModules available in API-v2.
 
-Each model is optimally designed to be compatible with one or more specific DataModules. You can easily verify which DataModule pairs correctly with your chosen model by checking the compatibility overview table in the **:doc:`v2 Models <m_layer_v2>`** documentation.
+Each model is optimally designed to be compatible with one or more specific DataModules. You can easily verify which DataModule pairs correctly with your chosen model by checking the compatibility overview table in the :doc:`v2 Models <m_layer_v2>` documentation.
 
 .. autoclass:: pytorch_forecasting.data.data_module._tslib_data_module.TslibDataModule
    :noindex:
