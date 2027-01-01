@@ -18,12 +18,12 @@ The key structural changes and design philosophies driving V2 include:
 The New Layered Architecture
 ----------------------------
 
-API v2 organizes the forecasting workflow into four main components:
+To achieve this decoupling and streamline the user journey, API-v2 introduces a strict, four-layered structure for the entire model training and prediction workflow:
 
 * **TimeSeries (Data Container):** The :py:class:`~data.timeseries._timeseries_v2.TimeSeries` class is the standard input and output data structure in V2. It holds tabular time series data together with its schema and metadata. It is a data container rather than a conventional data ingestion or preprocessing layer.
-* **DataModule Layer:** Implemented using PyTorch Lightning's ``LightningDataModule``, this layer handles data preprocessing, creates dataloaders, and collects the metadata required to initialize forecasting models. The ``with_data()`` method allows users to create a new DataModule instance with different data while retaining the original configuration.
-* **Model Layer:** Implemented as a PyTorch Lightning ``LightningModule``, this layer contains the core forecasting algorithms and their training logic.
-* **Forecaster Layer:** This high-level layer coordinates the DataModule and Model layers and exposes a unified ``fit()`` and ``predict()`` interface. It simplifies the workflow while allowing access to the underlying model when needed.
+* **DataModule Layer:** Implemented as a PyTorch Lightning ``LightningDataModule``, this layer handles all data preprocessing, instantiates the dataloaders, and collects the necessary structural information (e.g., the number of categorical variables) required to properly initialize the forecasting models. The ``with_data()`` method allows users to create a new DataModule instance with different data while retaining the original configuration.
+* **Model Layer:** Implemented as a PyTorch Lightning ``LightningModule``, this layer contains the pure PyTorch implementation of the core forecasting algorithms. It remains entirely agnostic to the complexities of the data ingestion pipelines.
+* **Forecaster Layer:** Acting as a higher-level wrapper around the underlying layers, this component manages the orchestration of the workflow. It handles the simultaneous initialization of the DataModule and Model layers, exposes the unified ``fit()`` and ``predict()`` interfaces, and still allows direct access to the underlying model when needed.
 
 Predictions in V2
 -----------------
