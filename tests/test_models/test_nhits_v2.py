@@ -154,6 +154,19 @@ def _make_model(metadata, **kwargs):
     return model
 
 
+@pytest.mark.parametrize("n_layers, expected", [(3, [3, 3]), ([1, 3], [1, 3])])
+def test_nhits_hidden_layers_per_stack(sample_datamodule, n_layers, expected):
+    """Both wrappers should honor scalar and per-stack hidden layer counts."""
+    v1 = NHiTS_v1(n_blocks=N_BLOCKS, n_layers=n_layers, hidden_size=HIDDEN_SIZE)
+    v2 = _make_model(sample_datamodule.metadata, n_layers=n_layers)
+    for model in (v1, v2):
+        for block, depth in zip(model.model.blocks, expected, strict=True):
+            linear = [
+                m for m in block.layers.modules() if isinstance(m, torch.nn.Linear)
+            ]
+            assert len(linear) == depth + 1  # hidden layers plus output projection
+
+
 def _module_residual(model, x):
     """Call the shared ``NHiTSModule`` directly and return its residual output.
 

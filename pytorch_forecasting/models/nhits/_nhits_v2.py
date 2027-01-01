@@ -191,7 +191,7 @@ class NHiTS_v2(BaseModel):
         # NHiTSModule expects hidden_size as a nested list of shape
         # [n_stacks, n_layers_per_block], where each value is the MLP layer width.
         # This is different from the hidden_size parameter above, which is a single int.
-        hidden_size_per_stack = n_stacks * [2 * [hidden_size]]
+        hidden_size_per_stack = [[hidden_size] * depth for depth in n_layers]
 
         self.model = NHiTSModule(
             context_length=self.context_length,

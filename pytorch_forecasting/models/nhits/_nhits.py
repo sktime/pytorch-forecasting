@@ -322,7 +322,7 @@ class NHiTS(BaseModelWithCovariates):
             static_hidden_size=self.hparams.static_hidden_size,
             n_blocks=self.hparams.n_blocks,
             n_layers=self.hparams.n_layers,
-            hidden_size=self.n_stacks * [2 * [self.hparams.hidden_size]],
+            hidden_size=[[hidden_size] * depth for depth in n_layers],
             pooling_sizes=self.hparams.pooling_sizes,
             downsample_frequencies=self.hparams.downsample_frequencies,
             pooling_mode=self.hparams.pooling_mode,
