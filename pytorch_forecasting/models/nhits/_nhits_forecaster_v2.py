@@ -67,8 +67,9 @@ class NHiTSForecaster(BaseForecaster):
         For older checkpoints that used two hidden layers despite a different
         configured depth, copy the entire checkpoint directory, including
         ``datamodule_cfg.pkl`` and ``metadata.pkl``. Set ``n_layers`` to 2 in
-        the copied ``model_cfg.pkl`` before loading. If refitting, also keep
-        the constructor's ``n_layers=2`` so the new configuration matches the weights.
+        the copied ``model_cfg.pkl`` before loading. When refitting, pass all
+        settings from the updated ``model_cfg.pkl`` to the constructor, including
+        ``n_layers=2``. Refitting saves the constructor settings with the new weights.
 
     References
     ----------
