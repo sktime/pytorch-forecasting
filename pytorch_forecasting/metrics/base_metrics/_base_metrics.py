@@ -852,6 +852,13 @@ class MultiHorizonMetric(Metric):
             default=torch.tensor(default_lengths, dtype=torch.long),
             dist_reduce_fx=dist_reduce_fx,
         )
+        # Track effective weight sum separately so `lengths` stays an integer
+        # step count while weighted reductions normalize by sum(weights).
+        self.add_state(
+            "weights",
+            default=torch.tensor(0.0, dtype=torch.float),
+            dist_reduce_fx="sum",
+        )
 
     def loss(
         self, y_pred: dict[str, torch.Tensor], target: torch.Tensor
@@ -904,9 +911,50 @@ class MultiHorizonMetric(Metric):
         # weight samples
         if weight is not None:
             losses = losses * unsqueeze_like(weight, losses)
-        self._update_losses_and_lengths(losses, lengths)
+        self._update_losses_and_lengths(losses, lengths, weight=weight)
 
-    def _update_losses_and_lengths(self, losses: torch.Tensor, lengths: torch.Tensor):
+    def _effective_weight_sum(
+        self,
+        losses: torch.Tensor,
+        lengths: torch.Tensor,
+        weight: torch.Tensor | None,
+    ) -> torch.Tensor:
+        """Compute total valid weight for a batch, matching ``mask_losses`` scaling."""
+        # Promote to accumulator dtype so float16/bfloat16 counts (>= 65520)
+        # do not overflow the denominator to inf.
+        acc_dtype = torch.promote_types(losses.dtype, self.weights.dtype)
+        lengths_acc = lengths.to(dtype=acc_dtype, device=losses.device)
+        if weight is None:
+            return lengths_acc.sum()
+        if losses.ndim == 0:
+            return (
+                weight.sum().to(dtype=acc_dtype, device=losses.device)
+                * lengths_acc.sum()
+            )
+        # Broadcast, mask padded timesteps, and divide by trailing dim_normalizer
+        # identically to `mask_losses` so numerator and denominator stay aligned.
+        expanded_weight = (
+            unsqueeze_like(weight, losses).expand_as(losses).to(dtype=acc_dtype)
+        )
+        masked_weight = self.mask_losses(expanded_weight, lengths)
+        if losses.ndim >= 2 and losses.size(1) == 1:
+            # Sequence-level losses (e.g. MQF2DistributionLoss) have shape (B, 1)
+            # while the unweighted denominator sums `lengths` across horizon steps.
+            sample_weights = masked_weight.sum(dim=tuple(range(1, masked_weight.ndim)))
+            return (sample_weights * lengths_acc).sum()
+        return masked_weight.sum()
+
+    def _update_losses_and_lengths(
+        self,
+        losses: torch.Tensor,
+        lengths: torch.Tensor,
+        weight: torch.Tensor | None = None,
+    ):
+        weight_sum = (
+            None
+            if self.reduction == "none"
+            else self._effective_weight_sum(losses, lengths, weight)
+        )
         losses = self.mask_losses(losses, lengths)
         if self.reduction == "none":
             if self.losses.ndim == 0:
@@ -922,9 +970,11 @@ class MultiHorizonMetric(Metric):
                 warnings.warn("Loss is not finite. Resetting it to 1e9")
             self.losses = self.losses + losses
             self.lengths = self.lengths + lengths.sum()
+            self.weights = self.weights + weight_sum
 
     def compute(self):
-        loss = self.reduce_loss(self.losses, lengths=self.lengths)
+        weights = None if self.reduction == "none" else self.weights
+        loss = self.reduce_loss(self.losses, lengths=self.lengths, weights=weights)
         return loss
 
     def mask_losses(
@@ -961,7 +1011,11 @@ class MultiHorizonMetric(Metric):
         return losses
 
     def reduce_loss(
-        self, losses: torch.Tensor, lengths: torch.Tensor, reduction: str = None
+        self,
+        losses: torch.Tensor,
+        lengths: torch.Tensor,
+        reduction: str = None,
+        weights: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """
         Reduce loss.
@@ -970,6 +1024,7 @@ class MultiHorizonMetric(Metric):
             losses (torch.Tensor): total loss. the first dimension indexes samples, the second indexes timesteps
             lengths (torch.Tensor): total length
             reduction (str, optional): type of reduction. Defaults to ``self.reduction``.
+            weights (torch.Tensor, optional): total effective weights. Defaults to ``lengths``.
 
         Returns:
             torch.Tensor: reduced loss
@@ -978,11 +1033,19 @@ class MultiHorizonMetric(Metric):
             reduction = self.reduction
         if reduction == "none":
             return losses  # return immediately, no checks
+        denominator = (lengths if weights is None else weights).sum()
+        if (
+            reduction in ("mean", "sqrt-mean")
+            and weights is not None
+            and denominator == 0
+        ):
+            # Return a finite differentiable zero for all-masked weight batches
+            # while preserving NaN/Inf propagation from upstream losses.
+            loss = losses.sum() * 0.0
         elif reduction == "mean":
-            loss = losses.sum() / lengths.sum()
+            loss = losses.sum() / denominator
         elif reduction == "sqrt-mean":
-            loss = losses.sum() / lengths.sum()
-            loss = loss.sqrt()
+            loss = (losses.sum() / denominator).sqrt()
         else:
             raise ValueError(f"reduction {reduction} unknown")
         assert not torch.isnan(loss), (
