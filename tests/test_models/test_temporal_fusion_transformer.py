@@ -15,7 +15,11 @@ import torch
 
 from pytorch_forecasting import Baseline, TimeSeriesDataSet
 from pytorch_forecasting.data import NaNLabelEncoder
-from pytorch_forecasting.data.encoders import GroupNormalizer, MultiNormalizer
+from pytorch_forecasting.data.encoders import (
+    GroupNormalizer,
+    MultiNormalizer,
+    TorchNormalizer,
+)
 from pytorch_forecasting.data.examples import generate_ar_data
 from pytorch_forecasting.metrics import (
     CrossEntropy,
@@ -340,6 +344,70 @@ def test_actual_vs_predicted_plot(model, dataloaders_with_covariates):
         prediction.x, prediction.output
     )
     model.plot_prediction_actual_by_variable(averages)
+
+
+@pytest.mark.skipif(
+    not _check_soft_dependencies("matplotlib", severity="none"),
+    reason="skip test if required package matplotlib not installed",
+)
+@pytest.mark.parametrize("multiple_targets", [False, True])
+def test_actual_vs_predicted_plot_with_target_lags(multiple_targets):
+    from matplotlib import pyplot as plt
+
+    time = np.arange(24, dtype=float)
+    frame = pd.DataFrame(
+        dict(
+            time_idx=time.astype(int),
+            series="a",
+            sales=time + 1,
+            revenue=(time + 1) * 10,
+            sales_lagged_by_2=time + 100,
+        )
+    )
+    targets = ["sales", "revenue"] if multiple_targets else ["sales"]
+    dataset = TimeSeriesDataSet(
+        frame,
+        time_idx="time_idx",
+        group_ids=["series"],
+        target=targets if multiple_targets else targets[0],
+        time_varying_known_reals=["sales_lagged_by_2"],
+        time_varying_unknown_reals=targets,
+        lags={target: [1] for target in targets},
+        max_encoder_length=6,
+        max_prediction_length=2,
+    )
+    model = TemporalFusionTransformer.from_dataset(dataset)
+    # Use normalizers whose inverse transforms need no sample-level information.
+    normalizers = [
+        TorchNormalizer().fit(frame[target].to_numpy()) for target in targets
+    ]
+    model.output_transformer = (
+        MultiNormalizer(normalizers) if multiple_targets else normalizers[0]
+    )
+    values = {name: torch.tensor([1.0, 2.0, 3.0]) for name in dataset.reals}
+    averages = {
+        "support": values,
+        "average": {"actual": values, "prediction": values},
+        "std": 1,
+    }
+    open_figures = set(plt.get_fignums())
+    try:
+        for target, normalizer in zip(targets, normalizers):
+            lag = f"{target}_lagged_by_1"
+            fig = model.plot_prediction_actual_by_variable(averages, lag)
+            ax = fig.axes[0]
+            assert ax.get_title() == f"{lag} averages"
+            assert ax.get_xlabel() == f"Normalized {lag}"
+            assert ax.lines[0].get_xdata()[1] == pytest.approx(normalizer.center_)
+
+        figures = model.plot_prediction_actual_by_variable(averages)
+        assert figures.keys() == values.keys()
+        assert figures["sales_lagged_by_2"].axes[0].lines[0].get_xdata()[
+            1
+        ] == pytest.approx(dataset.get_transformer("sales_lagged_by_2").mean_[0])
+    finally:
+        for number in set(plt.get_fignums()) - open_figures:
+            plt.close(number)
 
 
 @pytest.mark.parametrize(
