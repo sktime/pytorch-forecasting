@@ -457,6 +457,73 @@ def test_different_train_val_test_split(sample_timeseries_data):
     assert len(dm._test_indices) == total_series - expected_train - expected_val
 
 
+def _split_module(num_groups, split=(0.7, 0.15, 0.15)):
+    data = make_timeseries(num_groups=num_groups, seq_length=30, seed=0)
+    return EncoderDecoderTimeSeriesDataModule(
+        time_series=data,
+        max_encoder_length=4,
+        max_prediction_length=2,
+        train_val_test_split=split,
+    )
+
+
+def _index_set(indices):
+    return set(indices.tolist())
+
+
+def test_split_does_not_reuse_a_series():
+    """Train, validation and test must be disjoint, including small samples."""
+    for num_groups in (1, 2, 3, 4, 5, 6, 10):
+        dm = _split_module(num_groups)
+        dm._ensure_split()
+        train = _index_set(dm._train_indices)
+        validation = _index_set(dm._val_indices)
+        test = _index_set(dm._test_indices)
+        assert train.isdisjoint(validation)
+        assert train.isdisjoint(test)
+        assert validation.isdisjoint(test)
+        assert train | validation | test == set(range(num_groups))
+
+
+def test_few_series_keep_a_validation_split():
+    """Default shares must not round validation away for 3 to 6 series."""
+    for num_groups in (3, 4, 5, 6):
+        dm = _split_module(num_groups)
+        dm._ensure_split()
+        assert len(dm._val_indices) > 0
+        assert len(dm._train_indices) > 0
+
+
+def test_one_series_is_not_copied_into_later_splits():
+    """One series stays in train. Validation and test are not the same rows."""
+    dm = _split_module(1)
+    dm.setup(stage="fit")
+    assert dm._train_indices.tolist() == [0]
+    assert len(dm._val_indices) == 0
+    assert len(dm._test_indices) == 0
+    assert len(dm.train_windows) > 0
+    assert len(dm.val_windows) == 0
+
+
+def test_two_series_do_not_share_validation_and_test():
+    dm = _split_module(2)
+    dm._ensure_split()
+    assert len(dm._train_indices) == 1
+    assert len(dm._val_indices) == 1
+    assert len(dm._test_indices) == 0
+    assert dm._train_indices.tolist() != dm._val_indices.tolist()
+
+
+def test_split_does_not_change_between_modules():
+    first = _split_module(6)
+    second = _split_module(6)
+    first._ensure_split()
+    second._ensure_split()
+    assert torch.equal(first._train_indices, second._train_indices)
+    assert torch.equal(first._val_indices, second._val_indices)
+    assert torch.equal(first._test_indices, second._test_indices)
+
+
 @pytest.mark.parametrize(
     "normalizer_list",
     [
