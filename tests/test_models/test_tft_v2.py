@@ -1,4 +1,5 @@
 from lightning.pytorch import Trainer
+from lightning.pytorch.callbacks import ModelCheckpoint
 import numpy as np
 import pandas as pd
 import pytest
@@ -429,6 +430,116 @@ def _fit_forecaster(forecaster, data):
         **TRAINER_KWARGS_TEST,
     )
     forecaster.fit(data, trainer=trainer, save_ckpt=False)
+
+
+def test_fit_removes_temporary_checkpoint_callback(
+    forecaster_for_test,
+    sample_pandas_data_for_test,
+    monkeypatch,
+    tmp_path,
+):
+    trainer = Trainer(
+        max_epochs=1,
+        enable_checkpointing=False,
+        **TRAINER_KWARGS_TEST,
+    )
+    original_callbacks = list(trainer.callbacks)
+    checkpoint_path = tmp_path / "best.ckpt"
+    callbacks_seen_during_fit = []
+
+    def fake_fit(trainer, model, datamodule, **kwargs):
+        checkpoint_cb = next(
+            callback
+            for callback in trainer.callbacks
+            if isinstance(callback, ModelCheckpoint)
+        )
+        callbacks_seen_during_fit.append(checkpoint_cb)
+        checkpoint_cb.best_model_path = str(checkpoint_path)
+
+    monkeypatch.setattr(Trainer, "fit", fake_fit)
+    monkeypatch.setattr(forecaster_for_test, "_save_artifact", lambda output_dir: None)
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+
+    for _ in range(2):
+        result = forecaster_for_test.fit(
+            data, trainer=trainer, save_ckpt=True, ckpt_dir=tmp_path
+        )
+        assert result == checkpoint_path
+        assert len(trainer.callbacks) == len(original_callbacks)
+        assert all(
+            actual is expected
+            for actual, expected in zip(trainer.callbacks, original_callbacks)
+        )
+
+    assert len(callbacks_seen_during_fit) == 2
+    assert callbacks_seen_during_fit[0] is not callbacks_seen_during_fit[1]
+
+
+def test_fit_removes_temporary_checkpoint_callback_when_fit_fails(
+    forecaster_for_test,
+    sample_pandas_data_for_test,
+    monkeypatch,
+    tmp_path,
+):
+    trainer = Trainer(
+        max_epochs=1,
+        enable_checkpointing=False,
+        **TRAINER_KWARGS_TEST,
+    )
+    original_callbacks = list(trainer.callbacks)
+
+    def failing_fit(trainer, model, datamodule, **kwargs):
+        raise RuntimeError("fit failed")
+
+    monkeypatch.setattr(Trainer, "fit", failing_fit)
+
+    with pytest.raises(RuntimeError, match="fit failed"):
+        forecaster_for_test.fit(
+            _make_forecaster_data(sample_pandas_data_for_test),
+            trainer=trainer,
+            save_ckpt=True,
+            ckpt_dir=tmp_path,
+        )
+
+    assert len(trainer.callbacks) == len(original_callbacks)
+    assert all(
+        actual is expected
+        for actual, expected in zip(trainer.callbacks, original_callbacks)
+    )
+
+
+def test_fit_rejects_trainer_with_existing_checkpoint_callback(
+    forecaster_for_test,
+    sample_pandas_data_for_test,
+    monkeypatch,
+    tmp_path,
+):
+    checkpoint_cb = ModelCheckpoint(dirpath=tmp_path)
+    trainer = Trainer(
+        max_epochs=1,
+        callbacks=[checkpoint_cb],
+        **TRAINER_KWARGS_TEST,
+    )
+    original_callbacks = list(trainer.callbacks)
+
+    def unexpected_fit(*args, **kwargs):
+        pytest.fail("trainer.fit should not run with a conflicting callback")
+
+    monkeypatch.setattr(Trainer, "fit", unexpected_fit)
+
+    with pytest.raises(ValueError, match="already has a ModelCheckpoint callback"):
+        forecaster_for_test.fit(
+            _make_forecaster_data(sample_pandas_data_for_test),
+            trainer=trainer,
+            save_ckpt=True,
+            ckpt_dir=tmp_path,
+        )
+
+    assert len(trainer.callbacks) == len(original_callbacks)
+    assert all(
+        actual is expected
+        for actual, expected in zip(trainer.callbacks, original_callbacks)
+    )
 
 
 @pytest.fixture

@@ -237,10 +237,13 @@ class BaseForecaster(_BasePtObject_v2):
             validation data.
         trainer : lightning.Trainer, optional
             Used as-is for this call instead of a copy of the one given to
-            ``__init__``. A trainer whose fit loop has already finished will
-            not train again.
+            ``__init__``. When ``save_ckpt=True``, it must not already have a
+            ``ModelCheckpoint`` callback. A trainer whose fit loop has already
+            finished will not train again.
         save_ckpt : bool, default=True
             If True, save the best model checkpoint and the `datamodule_cfg`.
+            Raises ``ValueError`` if the trainer already has a
+            ``ModelCheckpoint`` callback.
         ckpt_dir : Union[str, Path], default="checkpoints"
             Directory to save artifacts.
         ckpt_kwargs : dict, optional
@@ -263,6 +266,16 @@ class BaseForecaster(_BasePtObject_v2):
         self.trainer_ = self._resolve_trainer(trainer)
         checkpoint_cb = None
         if save_ckpt:
+            if any(
+                isinstance(callback, ModelCheckpoint)
+                for callback in self.trainer_.callbacks
+            ):
+                raise ValueError(
+                    "Cannot use save_ckpt=True because the trainer already has "
+                    "a ModelCheckpoint callback. Remove that callback or call "
+                    "fit(..., save_ckpt=False)."
+                )
+
             ckpt_dir = Path(ckpt_dir)
             ckpt_dir.mkdir(parents=True, exist_ok=True)
             default_ckpt_kwargs = {
@@ -275,9 +288,24 @@ class BaseForecaster(_BasePtObject_v2):
             if ckpt_kwargs:
                 default_ckpt_kwargs.update(ckpt_kwargs)
             checkpoint_cb = ModelCheckpoint(**default_ckpt_kwargs)
-            self.trainer_.callbacks.append(checkpoint_cb)
+            trainer_callbacks = self.trainer_.callbacks
+            trainer_callbacks.append(checkpoint_cb)
 
-        self.trainer_.fit(self.model, datamodule=self.datamodule_, **trainer_fit_kwargs)
+            try:
+                self.trainer_.fit(
+                    self.model, datamodule=self.datamodule_, **trainer_fit_kwargs
+                )
+            finally:
+                trainer_callbacks[:] = [
+                    callback
+                    for callback in trainer_callbacks
+                    if callback is not checkpoint_cb
+                ]
+        else:
+            self.trainer_.fit(
+                self.model, datamodule=self.datamodule_, **trainer_fit_kwargs
+            )
+
         self._is_fitted = True
         if save_ckpt and checkpoint_cb:
             best_model_path = Path(checkpoint_cb.best_model_path)
