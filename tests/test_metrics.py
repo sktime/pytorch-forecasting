@@ -12,6 +12,7 @@ from pytorch_forecasting.data import NaNLabelEncoder
 from pytorch_forecasting.data.encoders import TorchNormalizer
 from pytorch_forecasting.metrics import (
     MAE,
+    RMSE,
     SMAPE,
     BetaDistributionLoss,
     ImplicitQuantileNetworkDistributionLoss,
@@ -105,6 +106,22 @@ def test_none_reduction():
 
     mae = MAE(reduction="none")(pred, target)
     assert mae.size() == pred.size(), "dimension should not change if reduction is none"
+
+
+@pytest.mark.parametrize(
+    "error, expected_loss, expected_grad",
+    [(0.0, 0.0, 0.0), (1e-30, 0.0, 0.0), (1e-6, 1e-6, 0.5)],
+)
+def test_rmse_backward_near_zero(error, expected_loss, expected_grad):
+    """Check exact matches, squared errors that underflow, and small nonzero RMSE."""
+    pred = torch.tensor([[error, -error]], dtype=torch.float32, requires_grad=True)
+    loss = RMSE()(pred, torch.zeros_like(pred))
+    loss.backward()
+
+    assert loss.item() == pytest.approx(expected_loss, rel=1e-6, abs=0)
+    torch.testing.assert_close(
+        pred.grad, pred.new_tensor([[expected_grad, -expected_grad]]), rtol=1e-6, atol=0
+    )
 
 
 @pytest.mark.parametrize(
