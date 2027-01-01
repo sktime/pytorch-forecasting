@@ -1,5 +1,11 @@
 """Validation checks."""
 
+from collections.abc import Sequence
+import math
+import numbers
+
+import numpy as np
+
 
 def _check_type(value, expected, name, allow_none=False, hint=""):
     """Raise ``TypeError`` unless ``value`` is an instance of ``expected``.
@@ -30,18 +36,29 @@ def _check_type(value, expected, name, allow_none=False, hint=""):
     )
 
 
+def _check_int(value, name, allow_none):
+    """Raise ``TypeError`` unless ``value`` is an integer (or ``None`` if allowed)."""
+    if value is None and allow_none:
+        return
+    if isinstance(value, (bool, np.timedelta64)) or not isinstance(
+        value, numbers.Integral
+    ):
+        raise TypeError(f"`{name}` must be an integer, got {type(value).__name__}.")
+
+
 def _check_positive(value, name, allow_none=False):
-    """Raise ``ValueError`` unless ``value`` is at least 1.
+    """Raise ``TypeError`` or ``ValueError`` unless ``value`` is an int >= 1.
 
     Parameters
     ----------
     value : int or None
-        The value to check.
+        The value to check. ``None`` is only accepted when ``allow_none=True``.
     name : str
         Parameter name, quoted in the message.
     allow_none : bool, default=False
         Whether ``None`` is acceptable.
     """
+    _check_int(value, name, allow_none)
     if value is None and allow_none:
         return
     if value < 1:
@@ -49,12 +66,12 @@ def _check_positive(value, name, allow_none=False):
 
 
 def _check_within(value, upper, name, upper_name, allow_none=True):
-    """Raise ``ValueError`` unless ``value`` lies in ``[1, upper]``.
+    """Raise ``TypeError`` or ``ValueError`` unless ``value`` is in ``[1, upper]``.
 
     Parameters
     ----------
     value : int or None
-        The value to check.
+        The value to check. ``None`` is only accepted when ``allow_none=True``.
     upper : int
         Inclusive upper bound.
     name, upper_name : str
@@ -62,6 +79,7 @@ def _check_within(value, upper, name, upper_name, allow_none=True):
     allow_none : bool, default=True
         Whether ``None`` is acceptable.
     """
+    _check_int(value, name, allow_none)
     if value is None and allow_none:
         return
     if value < 1 or value > upper:
@@ -71,7 +89,7 @@ def _check_within(value, upper, name, upper_name, allow_none=True):
 
 
 def _check_fractions(value, name, lengths=(2, 3)):
-    """Raise ``ValueError`` unless ``value`` is fractions summing to at most 1.
+    """Raise ``TypeError`` or ``ValueError`` unless ``value`` is valid split fractions.
 
     Parameters
     ----------
@@ -82,15 +100,43 @@ def _check_fractions(value, name, lengths=(2, 3)):
     lengths : tuple of int, default=(2, 3)
         Acceptable numbers of entries.
     """
-    if len(value) not in lengths or any(fraction < 0 for fraction in value):
+    if isinstance(value, str) or not isinstance(value, Sequence):
+        raise TypeError(
+            f"`{name}` must be a sequence of fractions, got {type(value).__name__}."
+        )
+    if len(value) not in lengths:
         wanted = " or ".join(str(length) for length in lengths)
         raise ValueError(
             f"`{name}` must be {wanted} non-negative fractions, got {value!r}."
         )
-    if sum(value) > 1 + 1e-6:
+    for fraction in value:
+        if isinstance(fraction, bool) or not isinstance(fraction, numbers.Real):
+            raise TypeError(
+                f"`{name}` entries must be real numbers, got {type(fraction).__name__}."
+            )
+        if isinstance(fraction, np.floating):
+            is_finite = bool(np.isfinite(fraction))
+        elif isinstance(fraction, numbers.Rational):
+            is_finite = True
+        else:
+            is_finite = math.isfinite(fraction)
+        if not is_finite:
+            raise ValueError(f"`{name}` entries must be finite numbers, got {value!r}.")
+    if any(fraction < 0 for fraction in value):
+        wanted = " or ".join(str(length) for length in lengths)
         raise ValueError(
-            f"`{name}` must sum to at most 1, got {value!r} "
-            f"summing to {sum(value)}."
+            f"`{name}` must be {wanted} non-negative fractions, got {value!r}."
+        )
+    if value[0] <= 0:
+        raise ValueError(
+            f"`{name}` must have a train fraction greater than 0, got {value!r}."
+        )
+    if any(fraction > 1 + 1e-6 for fraction in value):
+        raise ValueError(f"`{name}` must sum to at most 1, got {value!r}.")
+    total = sum(value)
+    if total > 1 + 1e-6:
+        raise ValueError(
+            f"`{name}` must sum to at most 1, got {value!r} summing to {total}."
         )
 
 
