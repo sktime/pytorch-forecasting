@@ -31,6 +31,84 @@ def _clone_trainer(trainer: Trainer) -> Trainer:
     return Trainer(**kwargs)
 
 
+def _align_features_to_fitted(
+    data: TimeSeries, fitted_datamodule: LightningDataModule
+) -> TimeSeries:
+    """Put ``data`` features in the column order the model was fitted with.
+
+    ``TimeSeries.feature_cols`` follows the column order of the frame it was
+    built from, so a prediction frame whose feature columns are permuted - same
+    names, same values, different order - would otherwise feed the model its
+    input channels in a different order than the one its weights were fitted
+    with, silently changing every prediction.
+
+    Parameters
+    ----------
+    data : TimeSeries
+        The data to predict on.
+    fitted_datamodule : LightningDataModule
+        The datamodule fitted in ``fit``, holding the training data.
+
+    Returns
+    -------
+    TimeSeries
+        ``data`` itself when the order already matches, otherwise a copy whose
+        frame has the fitted feature order.
+
+    Raises
+    ------
+    ValueError
+        If the feature columns of ``data`` are not the ones the model was
+        fitted on.
+    """
+    fitted_data = getattr(fitted_datamodule, "time_series", None)
+    if fitted_data is None:
+        return data
+
+    expected = list(fitted_data.feature_cols)
+    present = list(data.feature_cols)
+    if present == expected:
+        return data
+
+    missing = [col for col in expected if col not in present]
+    unexpected = [col for col in present if col not in expected]
+    if missing or unexpected:
+        raise ValueError(
+            "The feature columns of the prediction data do not match the ones "
+            "the model was fitted on. "
+            f"Missing: {missing}. Unexpected: {unexpected}. "
+            f"Expected: {expected}. Got: {present}."
+        )
+
+    others = [col for col in data.data.columns if col not in present]
+    frame = data.data[others + expected]
+
+    future = data.data_future
+    if future is not None:
+        # a future frame may leave out unknown features, so only the fitted
+        # features that it actually carries are moved into the fitted order
+        future_features = [col for col in expected if col in future.columns]
+        future_others = [col for col in future.columns if col not in future_features]
+        future = future[future_others + future_features]
+
+    # pass the resolved roles, not the arguments: when the caller omitted
+    # ``target`` (or any other role), the rebuilt frame would otherwise infer
+    # it again, from the new column order, and could resolve a different one
+    return TimeSeries(
+        frame,
+        data_future=future,
+        time=data._time,
+        target=data._target,
+        group=data._group,
+        weight=data.weight,
+        num=data._num,
+        cat=data._cat,
+        known=data._known,
+        unknown=data._unknown,
+        static=data._static,
+    )
+
+
 class BaseForecaster(_BasePtObject_v2):
     """
     Base forecaster class acting as a high-level wrapper for the ptf workflow.
@@ -198,6 +276,7 @@ class BaseForecaster(_BasePtObject_v2):
     def _load_datamodule(self, data: TimeSeries) -> LightningDataModule:
         """Build the prediction datamodule, with the transforms fitted in ``fit``."""
         if self._is_fitted:
+            data = _align_features_to_fitted(data, self.datamodule_)
             dm = self.datamodule_.with_data(data)
         else:
             dm = self._build_datamodule(data)
