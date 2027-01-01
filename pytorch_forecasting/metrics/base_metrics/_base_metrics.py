@@ -982,7 +982,9 @@ class MultiHorizonMetric(Metric):
             loss = losses.sum() / lengths.sum()
         elif reduction == "sqrt-mean":
             loss = losses.sum() / lengths.sum()
-            loss = loss.sqrt()
+            # Avoid the infinite derivative of sqrt at zero during backpropagation.
+            is_zero = loss == 0
+            loss = loss.masked_fill(is_zero, 1.0).sqrt().masked_fill(is_zero, 0.0)
         else:
             raise ValueError(f"reduction {reduction} unknown")
         assert not torch.isnan(loss), (
