@@ -4,9 +4,10 @@ import lightning.pytorch as pl
 from lightning.pytorch.callbacks import EarlyStopping
 from lightning.pytorch.loggers import TensorBoardLogger
 import pytest
+import torch
 
-from pytorch_forecasting.metrics import SMAPE
-from pytorch_forecasting.models.xlstm._xlstm import xLSTMTime
+from pytorch_forecasting.metrics import MAE, SMAPE, QuantileLoss
+from pytorch_forecasting.models.xlstm import xLSTMTime, xLSTMTime_v2
 
 
 def _integration(
@@ -93,6 +94,50 @@ def _integration(
 )
 def test_integration(dataloaders_fixed_window_without_covariates, tmp_path, kwargs):
     _integration(dataloaders_fixed_window_without_covariates, tmp_path, **kwargs)
+
+
+@torch.no_grad()
+def test_prediction_is_batch_independent(
+    model, dataloaders_fixed_window_without_covariates
+):
+    model.eval()
+    x, _ = next(iter(dataloaders_fixed_window_without_covariates["val"]))
+    batched = model(x).prediction
+    single = model({key: value[:1] for key, value in x.items()}).prediction
+
+    torch.testing.assert_close(single, batched[:1])
+
+
+@pytest.mark.parametrize("xlstm_type", ["slstm", "mlstm"])
+@pytest.mark.parametrize(
+    "loss, n_outputs", [(MAE(), 1), (QuantileLoss(quantiles=[0.1, 0.5, 0.9]), 3)]
+)
+@torch.no_grad()
+def test_v2_prediction_is_batch_independent(xlstm_type, loss, n_outputs):
+    model = xLSTMTime_v2(
+        loss=loss,
+        xlstm_type=xlstm_type,
+        hidden_size=8,
+        metadata={
+            "max_encoder_length": 4,
+            "max_prediction_length": 2,
+            "encoder_cont": 0,
+        },
+    ).eval()
+
+    def predict(history):
+        x = {
+            "target_past": history,
+            "encoder_cont": history.new_empty((*history.shape, 0)),
+        }
+        return model(x)["prediction"]
+
+    windows = torch.arange(12, dtype=torch.float32).reshape(3, 4)
+    batched = predict(windows)
+    assert batched.shape == (3, 2, n_outputs)
+    windows[1:] += 100
+    torch.testing.assert_close(predict(windows)[:1], batched[:1])
+    torch.testing.assert_close(predict(windows[:1]), batched[:1])
 
 
 @pytest.fixture(scope="session")
