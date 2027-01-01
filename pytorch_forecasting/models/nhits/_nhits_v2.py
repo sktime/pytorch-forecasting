@@ -37,6 +37,9 @@ class NHiTS_v2(BaseModel):
     n_layers : int or list of int, default=2
         Number of fully-connected layers per block.
         If int, the same value is used for all stacks.
+        Older checkpoints used two hidden layers regardless of this setting.
+        To restore those weights, pass ``n_layers=2`` and the original
+        ``metadata`` to ``NHiTS_v2.load_from_checkpoint``.
     hidden_size : int, default=512
         Width of the fully-connected layers inside each block.
     pooling_sizes : list of int, optional

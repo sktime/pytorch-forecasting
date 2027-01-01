@@ -64,6 +64,10 @@ class NHiTSForecaster(BaseForecaster):
         :class:`~pytorch_forecasting.models.base.BaseForecaster`.
     ckpt_path : str or Path, optional
         See :class:`~pytorch_forecasting.models.base.BaseForecaster`.
+        For older checkpoints that used two hidden layers despite a different
+        configured depth, set ``n_layers`` to 2 in a copy of ``model_cfg.pkl``
+        alongside the copied checkpoint and metadata. The saved configuration
+        takes precedence over the constructor argument.
 
     References
     ----------
