@@ -792,9 +792,7 @@ def test_checkpoint_refit_saves_effective_model_config(
     )
     assert loaded.model_cfg["hidden_size"] != loaded._loaded_model_cfg["hidden_size"]
 
-    second_checkpoint = _fit_checkpoint_forecaster(
-        loaded, data, tmp_path / "second"
-    )
+    second_checkpoint = _fit_checkpoint_forecaster(loaded, data, tmp_path / "second")
 
     with open(
         second_checkpoint.with_name(f"{second_checkpoint.stem}_model_cfg.pkl"), "rb"
@@ -802,9 +800,7 @@ def test_checkpoint_refit_saves_effective_model_config(
         saved_model_cfg = pickle.load(file)  # noqa: S301
     reloaded = TFTForecaster(ckpt_path=second_checkpoint)
 
-    assert (
-        saved_model_cfg["hidden_size"] == loaded._loaded_model_cfg["hidden_size"]
-    )
+    assert saved_model_cfg["hidden_size"] == loaded._loaded_model_cfg["hidden_size"]
     assert (
         saved_model_cfg["attention_head_size"]
         == loaded._loaded_model_cfg["attention_head_size"]
@@ -830,6 +826,47 @@ def test_artifact_save_failure_publishes_successful_fit(
 
     with pytest.raises(OSError, match="intentional artifact write failure"):
         _fit_checkpoint_forecaster(forecaster_for_test, data, tmp_path / "failed")
+
+    assert forecaster_for_test._is_fitted
+    assert forecaster_for_test.model is not previous_model
+
+
+def test_missing_checkpoint_sidecar_is_reported_after_fit_publishes_model(
+    forecaster_for_test, sample_pandas_data_for_test, tmp_path
+):
+    """Missing sidecars are detected even when callback errors are not shared."""
+    data = _make_forecaster_data(sample_pandas_data_for_test)
+    _fit_forecaster(forecaster_for_test, data)
+    previous_model = forecaster_for_test.model
+
+    class _SpawnLikeTrainer(Trainer):
+        def fit(self, model, *args, **kwargs):
+            result = super().fit(model, *args, **kwargs)
+            checkpoint_cb = next(
+                callback
+                for callback in self.callbacks
+                if isinstance(callback, _ArtifactModelCheckpoint)
+            )
+            checkpoint_path = Path(checkpoint_cb.best_model_path)
+            checkpoint_path.with_name(f"{checkpoint_path.stem}_model_cfg.pkl").unlink()
+            checkpoint_cb._artifact_error = None
+            return result
+
+    trainer = _SpawnLikeTrainer(
+        max_epochs=1,
+        limit_train_batches=1,
+        limit_val_batches=1,
+        enable_checkpointing=True,
+        **TRAINER_KWARGS_TEST,
+    )
+    with pytest.raises(FileNotFoundError, match="model_cfg.pkl"):
+        forecaster_for_test.fit(
+            data,
+            trainer=trainer,
+            save_ckpt=True,
+            ckpt_dir=tmp_path / "spawn",
+            ckpt_kwargs={"monitor": "train_loss_epoch"},
+        )
 
     assert forecaster_for_test._is_fitted
     assert forecaster_for_test.model is not previous_model

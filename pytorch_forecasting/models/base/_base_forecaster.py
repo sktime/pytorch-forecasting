@@ -14,6 +14,14 @@ import yaml
 from pytorch_forecasting.data import TimeSeries
 from pytorch_forecasting.models.base._base_object import _BasePtObject_v2
 
+_TRANSFORM_ARTIFACT_ATTRIBUTES = (
+    "_target_normalizer",
+    "_target_normalizer_fitted",
+    "_scalers",
+    "_feature_scalers_fitted",
+    "time_series_metadata",
+)
+
 
 def _save_artifact_files(
     output_dir: Path,
@@ -57,13 +65,7 @@ def _save_artifact_files(
 
     if datamodule is not None:
         transforms = {}
-        for attr in (
-            "_target_normalizer",
-            "_target_normalizer_fitted",
-            "_scalers",
-            "_feature_scalers_fitted",
-            "time_series_metadata",
-        ):
+        for attr in _TRANSFORM_ARTIFACT_ATTRIBUTES:
             if hasattr(datamodule, attr):
                 transforms[attr] = getattr(datamodule, attr)
         if transforms:
@@ -531,6 +533,32 @@ class BaseForecaster(_BasePtObject_v2):
             raise checkpoint_cb._artifact_error
         if save_ckpt and checkpoint_cb:
             best_model_path = Path(checkpoint_cb.best_model_path)
+            if checkpoint_cb.best_model_path:
+                expected_artifacts = [
+                    best_model_path.with_name(f"{best_model_path.stem}_{suffix}")
+                    for suffix in (
+                        "datamodule_cfg.pkl",
+                        "model_cfg.pkl",
+                        "metadata.pkl",
+                    )
+                ]
+                if any(
+                    hasattr(datamodule, attr) for attr in _TRANSFORM_ARTIFACT_ATTRIBUTES
+                ):
+                    expected_artifacts.append(
+                        best_model_path.with_name(
+                            f"{best_model_path.stem}_transforms.pkl"
+                        )
+                    )
+                missing_artifacts = [
+                    path for path in expected_artifacts if not path.exists()
+                ]
+                if missing_artifacts:
+                    missing_names = ", ".join(path.name for path in missing_artifacts)
+                    raise FileNotFoundError(
+                        f"Checkpoint artifacts are missing for {best_model_path}: "
+                        f"{missing_names}"
+                    )
             print(f"Artifacts saved in: {best_model_path.parent}")
             return best_model_path
         return None
