@@ -89,6 +89,36 @@ class FreTSCore(nn.Module):
         x = x.permute(0, 2, 1).unsqueeze(3)
         return x * self.embeddings
 
+    def _fre_mlp_real_imag(
+        self,
+        ur: torch.Tensor,
+        ui: torch.Tensor,
+        er: torch.Tensor,
+        ei: torch.Tensor,
+        rb: torch.Tensor,
+        ib: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Apply the diagonal complex MLP directly to real/imaginary parts.
+
+        Because ``softshrink(relu(z), lambd) == relu(z - lambd)`` for any
+        ``lambd > 0`` (and ``relu(z)`` otherwise), folding ``-lambd`` into the
+        bias removes an entire elementwise pass over the 4D spectrum tensors.
+        """
+        lambd = self.sparsity_threshold
+        rb_eff = rb - lambd if lambd > 0 else rb
+        ib_eff = ib - lambd if lambd > 0 else ib
+
+        if not torch.is_grad_enabled():
+            o_re = torch.addcmul(rb_eff, ur, er)
+            o_re.addcmul_(ui, -ei).clamp_min_(0.0)
+            o_im = torch.addcmul(ib_eff, ui, er)
+            o_im.addcmul_(ur, ei).clamp_min_(0.0)
+            return o_re, o_im
+
+        o_re = F.relu(torch.addcmul(rb_eff, ur, er) - ui * ei)
+        o_im = F.relu(torch.addcmul(ib_eff, ui, er) + ur * ei)
+        return o_re, o_im
+
     def _fre_mlp(
         self,
         x: torch.Tensor,
@@ -126,19 +156,42 @@ class FreTSCore(nn.Module):
         torch.Tensor
             Complex tensor of the same shape as ``x``.
         """
-        o_real = F.relu(
-            torch.einsum("bijd,dd->bijd", x.real, r)
-            - torch.einsum("bijd,dd->bijd", x.imag, i)
-            + rb
-        )
-        o_imag = F.relu(
-            torch.einsum("bijd,dd->bijd", x.imag, r)
-            + torch.einsum("bijd,dd->bijd", x.real, i)
-            + ib
-        )
-        y = torch.stack([o_real, o_imag], dim=-1)
-        y = F.softshrink(y, lambd=self.sparsity_threshold)
-        return torch.view_as_complex(y)
+        r_d = r.diagonal()
+        i_d = i.diagonal()
+        lambd = self.sparsity_threshold
+        rb_eff = rb - lambd if lambd > 0 else rb
+        ib_eff = ib - lambd if lambd > 0 else ib
+
+        if not torch.is_grad_enabled():
+            xr, xi = torch.view_as_real(x).unbind(dim=-1)
+            o_re = torch.addcmul(rb_eff, xr, r_d)
+            o_re.addcmul_(xi, -i_d).clamp_min_(0.0)
+            o_im = torch.addcmul(ib_eff, xi, r_d)
+            o_im.addcmul_(xr, i_d).clamp_min_(0.0)
+            return torch.complex(o_re, o_im)
+
+        xr = x.real
+        xi = x.imag
+        o_re = F.relu(torch.addcmul(rb_eff, xr, r_d) - xi * i_d)
+        o_im = F.relu(torch.addcmul(ib_eff, xi, r_d) + xr * i_d)
+        return torch.complex(o_re, o_im)
+
+    def _mlp_temporal_real_imag_from_rank1(
+        self, u: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Run temporal frequency MLP on rank-1 token embeddings ``u * embeddings``.
+
+        Exploits linearity of ``rfft`` along time:
+        ``rfft(u * e) == rfft(u) * e``, running a 3D FFT on ``(B, N, T)``
+        instead of a 4D FFT on ``(B, N, T, embed_size)``.
+        """
+        u_f = torch.fft.rfft(u, dim=2, norm="ortho")
+        ur = u_f.real.unsqueeze(-1)
+        ui = u_f.imag.unsqueeze(-1)
+        e = self.embeddings
+        er = e * self.r2.diagonal()
+        ei = e * self.i2.diagonal()
+        return self._fre_mlp_real_imag(ur, ui, er, ei, self.rb2, self.ib2)
 
     def _mlp_temporal(self, x: torch.Tensor) -> torch.Tensor:
         """Frequency temporal learner: FFT along the time dimension.
@@ -176,6 +229,72 @@ class FreTSCore(nn.Module):
         x = torch.fft.irfft(y, n=self.n_channels, dim=2, norm="ortho")
         return x.permute(0, 2, 1, 3)
 
+    def _mlp_channel_from_rank1(self, u: torch.Tensor) -> torch.Tensor:
+        """Run channel frequency MLP directly on unexpanded ``(B, N, T)`` series."""
+        u_t = u.transpose(1, 2)  # (B, T, N)
+        u_f = torch.fft.rfft(u_t, dim=2, norm="ortho")
+        ur = u_f.real.unsqueeze(-1)
+        ui = u_f.imag.unsqueeze(-1)
+        e = self.embeddings
+        er = e * self.r1.diagonal()
+        ei = e * self.i1.diagonal()
+        o_re, o_im = self._fre_mlp_real_imag(ur, ui, er, ei, self.rb1, self.ib1)
+        y = torch.complex(o_re, o_im)
+        x = torch.fft.irfft(y, n=u.size(1), dim=2, norm="ortho")
+        return x.permute(0, 2, 1, 3)
+
+    def _project_temporal_freq_to_fc(
+        self, o_re: torch.Tensor, o_im: torch.Tensor, u: torch.Tensor
+    ) -> torch.Tensor:
+        """Fuse temporal ``irfft`` + rank-1 bias addition + ``fc[0]`` via Parseval.
+
+        For real ``fc[0]`` weights ``W1`` reshaped to ``(H, T, D)`` with
+        orthonormal ``rfft`` ``W1_hat``:
+        ``<irfft(O, norm='ortho'), W1> == sum_k c_k Re(O[k] * W1_hat[k])``
+        where ``c_k = 1`` at DC/Nyquist and ``2`` on interior bins, and the
+        rank-1 bias ``u * embeddings`` projects through ``W1`` via a small
+        ``(T, H)`` reduction.
+        """
+        B, N, _, D = o_re.shape
+        T = self.context_length
+        fc0 = self.fc[0]
+        H = fc0.out_features
+        no_grad = not torch.is_grad_enabled()
+
+        w1_td = fc0.weight.view(H, T, D)
+        w1_f = torch.fft.rfft(w1_td, dim=1, norm="ortho")
+        if T % 2 == 0:
+            w1_f[:, 1:-1, :] *= 2.0
+        else:
+            w1_f[:, 1:, :] *= 2.0
+
+        o_re_2d = o_re.reshape(B * N, -1)
+        o_im_2d = o_im.reshape(B * N, -1)
+        w_re_t = w1_f.real.reshape(H, -1).t()
+        w_im_t = w1_f.imag.reshape(H, -1).t()
+        if w_re_t.dtype != o_re.dtype:
+            w_re_t = w_re_t.to(o_re.dtype)
+            w_im_t = w_im_t.to(o_im.dtype)
+
+        # Project rank-1 bias u * e directly: sum_d e[d] * W1[h, t, d]
+        e = self.embeddings.to(w1_td.dtype)
+        w1_bd = (e @ w1_td.reshape(H * T, D).t()).view(H, T).t()
+        u_2d = u.reshape(B * N, T)
+        if u_2d.dtype != w1_bd.dtype:
+            u_2d = u_2d.to(w1_bd.dtype)
+
+        if no_grad:
+            h = torch.mm(o_re_2d, w_re_t)
+            h.addmm_(o_im_2d, w_im_t)
+            h.addmm_(u_2d, w1_bd)
+            h.add_(fc0.bias)
+        else:
+            h = torch.addmm(torch.mm(o_re_2d, w_re_t), o_im_2d, w_im_t)
+            h = h + torch.mm(u_2d, w1_bd) + fc0.bias
+
+        out = self.fc[2](self.fc[1](h))
+        return out.view(B, N, -1).permute(0, 2, 1)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass of the FreTS core.
 
@@ -189,16 +308,21 @@ class FreTSCore(nn.Module):
         torch.Tensor
             Forecast of shape ``(B, prediction_length, N)``.
         """
-        B, _, N = x.shape
-
-        x = self._token_emb(x)
-        bias = x
+        B, T, N = x.shape
+        u = x.transpose(1, 2)  # (B, N, T)
 
         if not self.channel_independence:
-            x = self._mlp_channel(x)
+            x_ch = self._mlp_channel_from_rank1(u)
+            x_f = torch.fft.rfft(x_ch, dim=2, norm="ortho")
+            o_re, o_im = self._fre_mlp_real_imag(
+                x_f.real,
+                x_f.imag,
+                self.r2.diagonal(),
+                self.i2.diagonal(),
+                self.rb2,
+                self.ib2,
+            )
+        else:
+            o_re, o_im = self._mlp_temporal_real_imag_from_rank1(u)
 
-        x = self._mlp_temporal(x)
-        x = x + bias
-
-        x = self.fc(x.reshape(B, N, -1)).permute(0, 2, 1)
-        return x
+        return self._project_temporal_freq_to_fc(o_re, o_im, u)
