@@ -60,42 +60,37 @@ class MovingAvg(nn.Module):
         end = x[:, -1:, :].expand(batch_size, pr, n_channels)
         return torch.cat((front, x, end), dim=1)
 
-    def _forward_prefix_sum(self, x_padded: torch.Tensor) -> torch.Tensor:
+    def _forward_prefix_sum(self, x_padded: torch.Tensor) -> torch.Tensor | None:
         k = self.kernel_size
         stride = self.stride
-        low_prec = x_padded.dtype in (torch.float16, torch.bfloat16)
         p_t = x_padded.transpose(1, 2).contiguous()
-        if low_prec:
-            p_t = p_t.float()
+        work_dtype = (
+            torch.float64
+            if p_t.dtype in (torch.float16, torch.bfloat16, torch.float32)
+            else p_t.dtype
+        )
+        if p_t.dtype != work_dtype:
+            p_t = p_t.to(work_dtype)
 
         l_in = p_t.size(-1)
         l_out = (l_in - k) // stride + 1
         no_grad = not torch.is_grad_enabled()
 
-        shift = p_t[..., :1]
-        shifted = p_t - shift
+        cs = torch.cumsum(p_t, dim=-1)
+        # If any input element is NaN/Inf or the running sum overflows, cs[..., -1]
+        # is guaranteed non-finite; fall back to AvgPool1d so non-finite values
+        # remain strictly local to their windows.
+        if not bool(torch.isfinite(cs[..., -1]).all()):
+            return None
 
-        if no_grad:
-            cs_p = torch.empty(
-                (*p_t.shape[:-1], l_in + 1), dtype=p_t.dtype, device=p_t.device
-            )
-            cs_p[..., 0] = 0
-            torch.cumsum(shifted, dim=-1, out=cs_p[..., 1:])
-            win = (
-                cs_p[..., k : k + l_out * stride : stride]
-                - cs_p[..., 0 : l_out * stride : stride]
-            )
-            out = win.mul_(1.0 / k).add_(shift)
-        else:
-            cs = torch.cumsum(shifted, dim=-1)
-            cs_p = F.pad(cs, (1, 0))
-            win = (
-                cs_p[..., k : k + l_out * stride : stride]
-                - cs_p[..., 0 : l_out * stride : stride]
-            )
-            out = win * (1.0 / k) + shift
+        cs_p = F.pad(cs, (1, 0))
+        win = (
+            cs_p[..., k : k + l_out * stride : stride]
+            - cs_p[..., 0 : l_out * stride : stride]
+        )
+        out = win.mul_(1.0 / k) if no_grad else win * (1.0 / k)
 
-        if low_prec:
+        if out.dtype != x_padded.dtype:
             out = out.to(x_padded.dtype)
         return out.transpose(1, 2)
 
@@ -127,10 +122,13 @@ class MovingAvg(nn.Module):
 
         if (
             can_bypass_avg
+            and x_padded.is_floating_point()
             and self.kernel_size > self._PREFIX_SUM_KERNEL_THRESHOLD
             and x_padded.size(1) >= self.kernel_size
         ):
-            return self._forward_prefix_sum(x_padded)
+            prefix_out = self._forward_prefix_sum(x_padded)
+            if prefix_out is not None:
+                return prefix_out
 
         x_transposed = x_padded.permute(0, 2, 1)
         if can_bypass_avg:

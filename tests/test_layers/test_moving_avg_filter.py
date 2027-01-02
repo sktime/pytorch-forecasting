@@ -155,7 +155,7 @@ def test_dlinear_v2_forward_and_backward_parity(individual, moving_avg, use_quan
     ref_out = ref_forward(model, batch)
     ref_out.square().mean().backward()
     ref_grads = {
-        name: (p.grad.clone() if p.grad is not None else torch.zeros_like(p))
+        name: (p.grad.clone() if p.grad is not None else None)
         for name, p in model.named_parameters()
     }
 
@@ -163,15 +163,109 @@ def test_dlinear_v2_forward_and_backward_parity(individual, moving_avg, use_quan
     act_out = model(batch)["prediction"]
     act_out.square().mean().backward()
     act_grads = {
-        name: (p.grad.clone() if p.grad is not None else torch.zeros_like(p))
+        name: (p.grad.clone() if p.grad is not None else None)
         for name, p in model.named_parameters()
     }
 
     assert ref_grads.keys() == act_grads.keys()
     for name in ref_grads:
-        assert torch.allclose(act_grads[name], ref_grads[name], atol=1e-4, rtol=1e-4), (
-            f"Gradient mismatch on {name}"
-        )
+        assert (act_grads[name] is None) == (
+            ref_grads[name] is None
+        ), f"Gradient presence mismatch on {name}"
+        if ref_grads[name] is not None:
+            assert torch.allclose(
+                act_grads[name], ref_grads[name], atol=1e-4, rtol=1e-4
+            ), f"Gradient mismatch on {name}"
+
+
+def test_moving_avg_outlier_precision_nonfinite_locality_and_int_dtype():
+    torch.manual_seed(4)
+    # 1. First-timestep outlier must not corrupt later windows
+    x_out = torch.ones(1, 128, 1)
+    x_out[:, 0, :] = 1e6
+    for k in (33, 65):
+        ma = MovingAvg(k, stride=1).eval()
+        with torch.no_grad():
+            y = ma(x_out)
+        assert torch.allclose(y[:, -32:, :], torch.ones(1, 32, 1), atol=1e-4)
+        x_g = x_out.clone().requires_grad_(True)
+        y_g = ma(x_g)
+        assert torch.allclose(y_g[:, -32:, :], torch.ones(1, 32, 1), atol=1e-4)
+        y_g[:, -32:, :].sum().backward()
+        assert torch.isfinite(x_g.grad).all()
+
+    # 2. Non-finite values must stay local to their windows
+    for bad_val in (float("nan"), float("inf"), float("-inf")):
+        x_bad = torch.ones(1, 128, 1)
+        x_bad[:, 40, :] = bad_val
+        ma = MovingAvg(33, stride=1).eval()
+        with torch.no_grad():
+            ref_bad = _reference_moving_avg(x_bad, 33, 1)
+            out_bad = ma(x_bad)
+        assert torch.equal(torch.isfinite(out_bad), torch.isfinite(ref_bad))
+        assert torch.isfinite(out_bad[:, :24, :]).all()
+        assert torch.isfinite(out_bad[:, 57:, :]).all()
+
+        x_g = x_bad.clone().requires_grad_(True)
+        out_g = ma(x_g)
+        assert torch.equal(torch.isfinite(out_g), torch.isfinite(ref_bad))
+        assert torch.isfinite(out_g[:, 57:, :]).all()
+
+    # 3. Integer dtypes stay on the pooling path
+    x_int = torch.arange(128, dtype=torch.int64).reshape(1, 128, 1)
+    ma = MovingAvg(33, stride=1).eval()
+    with torch.no_grad():
+        ref_int = _reference_moving_avg(x_int, 33, 1)
+        out_int = ma(x_int)
+    assert out_int.dtype == torch.int64
+    assert torch.equal(out_int, ref_int)
+
+
+def test_dlinear_v2_ddp_find_unused_parameters_false():
+    import torch.distributed as dist
+    from torch.nn.parallel import DistributedDataParallel as DDP
+
+    if dist.is_initialized():
+        pytest.skip("Default process group already initialized")
+
+    dist.init_process_group(
+        backend="gloo",
+        store=dist.HashStore(),
+        rank=0,
+        world_size=1,
+    )
+    try:
+        torch.manual_seed(5)
+        metadata = {
+            "context_length": 32,
+            "prediction_length": 8,
+            "n_features": {"continuous": 5, "target": 1},
+        }
+        model = DLinear(loss=MAE(), moving_avg=65, individual=True, metadata=metadata)
+        ddp = DDP(model, find_unused_parameters=False)
+
+        def _noop_hook(state, bucket):
+            fut = torch.futures.Future()
+            fut.set_result(bucket.buffer())
+            return fut
+
+        ddp.register_comm_hook(state=None, hook=_noop_hook)
+        batch = {
+            "history_cont": torch.randn(4, 32, 5),
+            "history_target": torch.randn(4, 32, 1),
+        }
+        for _ in range(2):
+            ddp.zero_grad(set_to_none=True)
+            out = ddp(batch)["prediction"]
+            out.square().mean().backward()
+            for name, p in model.named_parameters():
+                assert p.grad is not None, f"Missing grad for {name}"
+                assert torch.isfinite(p.grad).all()
+            # Non-target channels (indices 1..4) must have zero (not None) grads
+            assert torch.count_nonzero(model.linear_seasonal[1].weight.grad) == 0
+            assert torch.count_nonzero(model.linear_trend[1].weight.grad) == 0
+    finally:
+        dist.destroy_process_group()
 
 
 def test_dlinear_v2_process_individual_features_direct_and_noncontiguous():

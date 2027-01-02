@@ -308,6 +308,26 @@ class DLinear(TslibBaseModel):
 
         output = seasonal_output + trend_output
 
+        # Keep skipped per-channel layers attached to autograd during training so
+        # DDP with find_unused_parameters=False reduces all parameter buckets.
+        if (
+            self.individual
+            and selected_channel_indices is not None
+            and len(selected_channel_indices) < len(self.linear_seasonal)
+            and torch.is_grad_enabled()
+        ):
+            selected_set = set(selected_channel_indices)
+            unused_terms = []
+            for idx in range(len(self.linear_seasonal)):
+                if idx not in selected_set:
+                    for mod_list in (self.linear_seasonal, self.linear_trend):
+                        for param in mod_list[idx].parameters():
+                            if param.requires_grad and param.numel() > 0:
+                                unused_terms.append(param.reshape(-1)[0] * 0.0)
+            if unused_terms:
+                zero_anchor = torch.stack(unused_terms).sum().to(output.dtype)
+                output = output + zero_anchor
+
         output = self._reshape_output(output)
 
         return output
