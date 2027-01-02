@@ -538,7 +538,7 @@ class MultiLoss(LightningMetric):
                 raise e
 
 
-class CompositeMetric(LightningMetric):
+class CompositeMetric(Metric):
     """
     Metric that combines multiple metrics.
 
@@ -560,6 +560,7 @@ class CompositeMetric(LightningMetric):
         self,
         metrics: list[LightningMetric] | None = None,
         weights: list[float] | None = None,
+        **kwargs,
     ):
         """
         Args:
@@ -580,7 +581,16 @@ class CompositeMetric(LightningMetric):
         self._metrics = list(metrics)
         self._weights = list(weights)
 
-        super().__init__()
+        if "quantiles" not in kwargs and metrics:
+            kwargs["quantiles"] = getattr(metrics[0], "quantiles", None)
+        if "name" not in kwargs and self._metrics:
+            kwargs["name"] = " + ".join(
+                f"{w:.3g} * {getattr(m, 'name', m.__class__.__name__)}"
+                if w != 1.0
+                else getattr(m, "name", m.__class__.__name__)
+                for w, m in zip(self._weights, self._metrics)
+            )
+        super().__init__(**kwargs)
 
     def __repr__(self):
         name = " + ".join(
@@ -669,6 +679,40 @@ class CompositeMetric(LightningMetric):
     def persistent(self, mode: bool = False) -> None:
         for metric in self._metrics:
             metric.persistent(mode=mode)
+
+    def rescale_parameters(
+        self,
+        parameters: torch.Tensor,
+        target_scale: torch.Tensor,
+        encoder: BaseEstimator,
+    ) -> torch.Tensor:
+        """
+        Rescale normalized parameters into the scale required for the output.
+
+        Will use first metric in ``metrics`` attribute to calculate result.
+
+        Args:
+            parameters (torch.Tensor): normalized parameters (indexed by last dimension)
+            target_scale (torch.Tensor): scale of parameters (n_batch_samples x (center, scale))
+            encoder (BaseEstimator): original encoder that normalized the target in the first place
+
+        Returns:
+            torch.Tensor: parameters in real/not normalized space
+        """  # noqa: E501
+        if self._metrics and hasattr(self._metrics[0], "rescale_parameters"):
+            rescaled = self._metrics[0].rescale_parameters(
+                parameters, target_scale=target_scale, encoder=encoder
+            )
+            with torch.no_grad():
+                for metric in self._metrics[1:]:
+                    if isinstance(metric, DistributionLoss | CompositeMetric):
+                        metric.rescale_parameters(
+                            parameters, target_scale=target_scale, encoder=encoder
+                        )
+            return rescaled
+        return super().rescale_parameters(
+            parameters, target_scale=target_scale, encoder=encoder
+        )
 
     def to_prediction(self, y_pred: torch.Tensor, **kwargs) -> torch.Tensor:
         """

@@ -47,7 +47,7 @@ from pytorch_forecasting.metrics import (
     QuantileLoss,
     coerce_to_pytorch_forecasting_metric,
 )
-from pytorch_forecasting.metrics.base_metrics import Metric
+from pytorch_forecasting.metrics.base_metrics import CompositeMetric, Metric
 from pytorch_forecasting.models.nn.embeddings import MultiEmbedding
 from pytorch_forecasting.utils import (
     InitialParameterRepresenterMixIn,
@@ -66,6 +66,14 @@ from pytorch_forecasting.utils._classproperty import classproperty
 from pytorch_forecasting.utils._dependencies import _check_matplotlib
 
 # todo: compile models
+
+
+def _contains_mase(metric: Any) -> bool:
+    """Return True if ``metric`` is a ``MASE`` instance or wraps one."""
+    return isinstance(metric, MASE) or (
+        isinstance(metric, CompositeMetric)
+        and any(_contains_mase(m) for m in metric._metrics)
+    )
 
 
 def _torch_cat_na(x: list[torch.Tensor]) -> torch.Tensor:
@@ -673,6 +681,8 @@ class BaseModel(InitialParameterRepresenterMixIn, LightningModule, TupleOutputMi
 
         # infer output size
         def get_output_size(normalizer, loss):
+            if isinstance(loss, CompositeMetric) and loss._metrics:
+                return get_output_size(normalizer, loss._metrics[0])
             if isinstance(loss, QuantileLoss):
                 return len(loss.quantiles)
             elif isinstance(normalizer, NaNLabelEncoder):
@@ -919,7 +929,7 @@ class BaseModel(InitialParameterRepresenterMixIn, LightningModule, TupleOutputMi
             # for smoothness of loss function
             monotinicity_loss = 10 * torch.pow(monotinicity_loss, 2)
             if not self.predicting:
-                if isinstance(self.loss, MASE | MultiLoss):
+                if isinstance(self.loss, MultiLoss) or _contains_mase(self.loss):
                     loss = self.loss(
                         prediction,
                         y,
@@ -938,7 +948,7 @@ class BaseModel(InitialParameterRepresenterMixIn, LightningModule, TupleOutputMi
             # calculate loss
             prediction = out["prediction"]
             if not self.predicting:
-                if isinstance(self.loss, MASE | MultiLoss):
+                if isinstance(self.loss, MultiLoss) or _contains_mase(self.loss):
                     mase_kwargs = dict(
                         encoder_target=x["encoder_target"],
                         encoder_lengths=x["encoder_lengths"],
@@ -995,7 +1005,7 @@ class BaseModel(InitialParameterRepresenterMixIn, LightningModule, TupleOutputMi
                 to_list(x["encoder_target"]),
             ):
                 y_true = (y_part, y[1])
-                if isinstance(metric, MASE):
+                if _contains_mase(metric):
                     loss_value = metric(
                         y_point,
                         y_true,
@@ -1295,9 +1305,11 @@ class BaseModel(InitialParameterRepresenterMixIn, LightningModule, TupleOutputMi
                     raise ValueError(
                         f"add_loss_to_title '{add_loss_to_title}'' is unknown"
                     )
-                if isinstance(loss, MASE):
+                if _contains_mase(loss):
                     loss_value = loss(
-                        y_raw[None], (y[-n_pred:][None], None), y[:n_pred][None]
+                        y_raw[None],
+                        (y[-n_pred:][None], None),
+                        encoder_target=y[:-n_pred][None],
                     )
                 elif isinstance(loss, Metric):
                     try:

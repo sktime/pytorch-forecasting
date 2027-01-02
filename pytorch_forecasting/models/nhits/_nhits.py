@@ -21,6 +21,7 @@ from pytorch_forecasting.metrics import (
     MultiLoss,
 )
 from pytorch_forecasting.models.base import BaseModelWithCovariates
+from pytorch_forecasting.models.base._base_model import _contains_mase
 from pytorch_forecasting.models.nhits.sub_modules import NHiTS as NHiTSModule
 from pytorch_forecasting.models.nn.embeddings import MultiEmbedding
 from pytorch_forecasting.utils import create_mask, to_list
@@ -572,7 +573,7 @@ class NHiTS(BaseModelWithCovariates):
             )
             backcast_weight = backcast_weight / (backcast_weight + 1)  # normalize
             forecast_weight = 1 - backcast_weight
-            if isinstance(self.loss, MultiLoss | MASE):
+            if isinstance(self.loss, MultiLoss) or _contains_mase(self.loss):
                 backcast_loss = (
                     self.loss(
                         backcast,
