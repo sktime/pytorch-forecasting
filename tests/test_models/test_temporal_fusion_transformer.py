@@ -330,6 +330,58 @@ def test_predict_dependency(
     )
 
 
+class LastValueTimesPrice(Baseline):
+    def forward(self, x):
+        price = x["decoder_cont"][..., 0]
+        return self.to_network_output(prediction=super().forward(x).prediction * price)
+
+
+@pytest.mark.parametrize(
+    "model_class,variable,values,ratios",
+    [
+        # Baseline ignores all covariates, so no probed value changes its prediction
+        (Baseline, "price", [0.0, 1.0], [1.0, 1.0]),
+        (Baseline, "series", ["a", "b"], [1.0, 1.0]),
+        (LastValueTimesPrice, "price", [2.0, 1.0, 6.0], [1.0, 0.5, 3.0]),
+    ],
+)
+def test_predict_dependency_normalized_prediction(
+    model_class, variable, values, ratios
+):
+    data = pd.DataFrame(
+        [
+            dict(series=series, time_idx=t, price=float(t % 2), value=level + 10.0 * t)
+            for series, level in [("a", 0.0), ("b", 1000.0)]
+            for t in range(8)
+        ]
+    )
+    # several prediction windows per series
+    dataset = TimeSeriesDataSet(
+        data,
+        time_idx="time_idx",
+        target="value",
+        group_ids=["series"],
+        static_categoricals=["series"],
+        time_varying_known_reals=["price"],
+        time_varying_unknown_reals=["value"],
+        max_encoder_length=4,
+        max_prediction_length=2,
+        scalers={"price": None},
+    )
+
+    dependency = model_class().predict_dependency(
+        dataset,
+        variable=variable,
+        values=values,
+        trainer_kwargs=dict(accelerator="cpu", logger=False),
+    )
+
+    np.testing.assert_allclose(
+        dependency["normalized_prediction"], np.repeat(ratios, 6)
+    )
+    assert dependency["id"].tolist() == [0, 0, 0, 1, 1, 1] * len(values)
+
+
 @pytest.mark.skipif(
     not _check_soft_dependencies("matplotlib", severity="none"),
     reason="skip test if required package matplotlib not installed",
