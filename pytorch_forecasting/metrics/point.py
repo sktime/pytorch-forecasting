@@ -296,7 +296,7 @@ class MASE(MultiHorizonMetric):
             ] = 0.0
 
         # calculate mean over differences
-        scaling = diffs.sum(1) / total_lengths + eps
+        scaling = diffs.sum(1) / (total_lengths - 1) + eps
 
         return scaling
 
