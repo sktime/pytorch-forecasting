@@ -179,6 +179,24 @@ def test_GroupNormalizer_single_observation_group(scale_by_group):
     assert torch.isclose(decoded, torch.tensor(data.b.iloc[-1]), atol=1e-5).all()
 
 
+@pytest.mark.parametrize("normalizer_class", [TorchNormalizer, EncoderNormalizer])
+def test_standard_scale_same_for_all_input_types(normalizer_class):
+    """Standard scaling gives the same scale for pandas, numpy and torch input."""
+    values = [1.0, 2.0, 3.0, 4.0]
+    expected = np.std(values, ddof=1)
+    for data in [pd.Series(values), np.array(values), torch.tensor(values)]:
+        scale = normalizer_class(method="standard").fit(data).scale_
+        assert np.isclose(float(scale), expected, atol=2e-3), type(data)
+
+
+def test_GroupNormalizer_standard_scale_with_and_without_groups():
+    """One group holding all rows gets the same scale as no groups at all."""
+    data = pd.DataFrame(dict(a=[1, 1, 1, 1], b=[1.0, 2.0, 3.0, 4.0]))
+    no_groups = GroupNormalizer(method="standard").fit(data.b, data)
+    with_groups = GroupNormalizer(groups=["a"], method="standard").fit(data.b, data)
+    assert np.isclose(no_groups.norm_["scale"], with_groups.norm_["scale"].iloc[0])
+
+
 def test_EncoderNormalizer_with_limited_history():
     data = torch.rand(100)
     normalizer = EncoderNormalizer(max_length=[1, 2]).fit(data)
