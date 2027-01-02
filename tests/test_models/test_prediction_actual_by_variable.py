@@ -20,7 +20,7 @@ requires_matplotlib = pytest.mark.skipif(
 )
 
 
-def _make_data():
+def _make_data(constant=7.0):
     n_timesteps = 60
     rng = np.random.default_rng(0)
     return pd.DataFrame(
@@ -28,16 +28,16 @@ def _make_data():
             group=np.repeat(["a", "b"], n_timesteps),
             time_idx=np.tile(np.arange(n_timesteps), 2),
             price=rng.normal(loc=5000.0, scale=1000.0, size=2 * n_timesteps),
-            constant=7.0,
+            constant=constant,
             sales=rng.normal(loc=300.0, scale=20.0, size=2 * n_timesteps),
             returns=rng.normal(loc=30.0, scale=2.0, size=2 * n_timesteps),
         )
     )
 
 
-def _make_model_and_batch(target="sales", **kwargs):
+def _make_model_and_batch(target="sales", constant=7.0, **kwargs):
     dataset = TimeSeriesDataSet(
-        _make_data(),
+        _make_data(constant),
         time_idx="time_idx",
         target=target,
         group_ids=["group"],
@@ -90,11 +90,15 @@ def test_unscaled_real_is_plotted_in_original_units(name, kwargs):
 
 
 @requires_matplotlib
-def test_constant_unscaled_real_is_plotted_at_its_value():
-    model, x = _make_model_and_batch(scalers={"constant": None})
+@pytest.mark.parametrize("constant", [7.0, 0.1])
+def test_constant_unscaled_real_is_plotted_at_its_value(constant):
+    """Constants are plotted at their value, even if their mean is rounded."""
+    model, x = _make_model_and_batch(constant=constant, scalers={"constant": None})
     averages = model.calculate_prediction_actual_by_variable(x, x["decoder_target"])
     x_values = _get_plotted_x(model, averages, "constant")
-    np.testing.assert_allclose(x_values, [7.0])
+    np.testing.assert_allclose(x_values, [constant])
+    _, scale = averages["scaling"]["constant"]
+    assert scale == 1.0
 
 
 @requires_matplotlib

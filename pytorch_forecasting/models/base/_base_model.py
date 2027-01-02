@@ -2160,10 +2160,11 @@ class BaseModelWithCovariates(BaseModel):
         for idx, name in enumerate(self.hparams.x_reals):
             values = reals[..., idx][mask]
             if self._is_unscaled_real(name):
-                center = values.mean()
-                scale = values.std(unbiased=False)
-                if scale == 0:  # constant variable
-                    scale = torch.ones_like(scale)
+                if values.min() == values.max():
+                    # standard deviation can be larger than 0 due to rounding
+                    center, scale = values[0], torch.ones_like(values[0])
+                else:
+                    center, scale = values.mean(), values.std(unbiased=False)
                 values = (values - center) / scale
                 scaling[name] = (center.item(), scale.item())
             averages_actual[name], support[name] = groupby_apply(
