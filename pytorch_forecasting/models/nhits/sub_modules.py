@@ -21,6 +21,68 @@ class StaticFeaturesEncoder(nn.Module):
         return x
 
 
+def _build_cubic_interp_matrix(
+    n_theta: int, forecast_size: int, device: torch.device, dtype: torch.dtype
+) -> torch.Tensor:
+    """Build exact Keys (a=-0.75) 1D bicubic interpolation matrix matching
+    ``F.interpolate(..., mode='bicubic', align_corners=False)`` on height=1.
+    """
+    scale = n_theta / forecast_size
+    t = (torch.arange(forecast_size, dtype=torch.float64) + 0.5) * scale - 0.5
+    base = torch.floor(t).long()
+    a = -0.75
+    mat = torch.zeros((forecast_size, n_theta), dtype=torch.float64)
+    for offset in (-1, 0, 1, 2):
+        idx_raw = base + offset
+        d = (t - idx_raw.double()).abs()
+        w = torch.where(
+            d <= 1.0,
+            (a + 2.0) * d**3 - (a + 3.0) * d**2 + 1.0,
+            torch.where(
+                d < 2.0,
+                a * d**3 - 5.0 * a * d**2 + 8.0 * a * d - 4.0 * a,
+                torch.zeros_like(d),
+            ),
+        )
+        idx_clamped = idx_raw.clamp(0, n_theta - 1)
+        mat.scatter_add_(1, idx_clamped.unsqueeze(1), w.unsqueeze(1))
+    return mat.t().contiguous().to(device=device, dtype=dtype)
+
+
+def _build_linear_interp_matrix(
+    n_theta: int, forecast_size: int, device: torch.device, dtype: torch.dtype
+) -> torch.Tensor:
+    """Build exact 1D linear interpolation matrix matching
+    ``F.interpolate(..., mode='linear', align_corners=False)``.
+    """
+    scale = n_theta / forecast_size
+    t = (torch.arange(forecast_size, dtype=torch.float64) + 0.5) * scale - 0.5
+    base = torch.floor(t).long()
+    frac = t - base.double()
+    mat = torch.zeros((forecast_size, n_theta), dtype=torch.float64)
+    mat.scatter_add_(
+        1, base.clamp(0, n_theta - 1).unsqueeze(1), (1.0 - frac).unsqueeze(1)
+    )
+    mat.scatter_add_(
+        1, (base + 1).clamp(0, n_theta - 1).unsqueeze(1), frac.unsqueeze(1)
+    )
+    return mat.t().contiguous().to(device=device, dtype=dtype)
+
+
+def _build_nearest_index(
+    n_theta: int, forecast_size: int, device: torch.device
+) -> torch.Tensor:
+    """Build exact 1D nearest-neighbor lookup indices matching
+    ``F.interpolate(..., mode='nearest')``.
+    """
+    return (
+        (torch.arange(forecast_size, dtype=torch.float64) * (n_theta / forecast_size))
+        .long()
+        .clamp(0, n_theta - 1)
+        .to(device=device)
+    )
+
+
 class IdentityBasis(nn.Module):
     def __init__(self, backcast_size: int, forecast_size: int, interpolation_mode: str):
         super().__init__()
@@ -30,6 +92,30 @@ class IdentityBasis(nn.Module):
         self.forecast_size = forecast_size
         self.backcast_size = backcast_size
         self.interpolation_mode = interpolation_mode
+        # Plain-attribute cache (not registered buffers) so state_dict keys stay
+        # unchanged and meta -> to_empty() -> load_state_dict() remains safe.
+        self._interp_cache: dict[
+            tuple[str, int, torch.device, torch.dtype], torch.Tensor
+        ] = {}
+
+    def _get_interp_operator(
+        self, mode: str, n_theta: int, device: torch.device, dtype: torch.dtype
+    ) -> torch.Tensor:
+        key = (mode, n_theta, device, dtype)
+        op = self._interp_cache.get(key)
+        if op is None:
+            if mode == "cubic":
+                op = _build_cubic_interp_matrix(
+                    n_theta, self.forecast_size, device, dtype
+                )
+            elif mode == "linear":
+                op = _build_linear_interp_matrix(
+                    n_theta, self.forecast_size, device, dtype
+                )
+            else:
+                op = _build_nearest_index(n_theta, self.forecast_size, device)
+            self._interp_cache[key] = op
+        return op
 
     def forward(
         self,
@@ -40,35 +126,23 @@ class IdentityBasis(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         backcast = backcast_theta
         knots = forecast_theta
+        n_theta = knots.size(1)
 
         if self.interpolation_mode == "nearest":
-            knots = knots[:, None, :]
-            forecast = F.interpolate(
-                knots, size=self.forecast_size, mode=self.interpolation_mode
+            idx = self._get_interp_operator(
+                "nearest", n_theta, knots.device, knots.dtype
             )
-            forecast = forecast[:, 0, :]
+            forecast = knots.index_select(1, idx)
         elif self.interpolation_mode == "linear":
-            knots = knots[:, None, :]
-            forecast = F.interpolate(
-                knots, size=self.forecast_size, mode=self.interpolation_mode
-            )  # , align_corners=True)
-            forecast = forecast[:, 0, :]
-        elif "cubic" in self.interpolation_mode:
-            batch_size = int(self.interpolation_mode.split("-")[-1])
-            knots = knots[:, None, None, :]
-            forecast = torch.zeros(
-                (len(knots), self.forecast_size), device=knots.device, dtype=knots.dtype
+            weight = self._get_interp_operator(
+                "linear", n_theta, knots.device, knots.dtype
             )
-            n_batches = int(np.ceil(len(knots) / batch_size))
-            for i in range(n_batches):
-                forecast_i = F.interpolate(
-                    knots[i * batch_size : (i + 1) * batch_size],
-                    size=self.forecast_size,
-                    mode="bicubic",
-                )  # , align_corners=True)
-                forecast[i * batch_size : (i + 1) * batch_size] += forecast_i[
-                    :, 0, 0, :
-                ]
+            forecast = torch.mm(knots, weight)
+        elif "cubic" in self.interpolation_mode:
+            weight = self._get_interp_operator(
+                "cubic", n_theta, knots.device, knots.dtype
+            )
+            forecast = torch.mm(knots, weight)
 
         return backcast, forecast
 
@@ -233,28 +307,19 @@ class NHiTSBlock(nn.Module):
         encoder_y = self.pooling_layer(encoder_y)
         encoder_y = encoder_y.transpose(1, 2).reshape(batch_size, -1)
 
-        if self.encoder_covariate_size > 0:
-            encoder_y = torch.cat(
-                (
-                    encoder_y,
-                    encoder_x_t.reshape(batch_size, -1),
-                ),
-                1,
-            )
+        has_enc_cov = self.encoder_covariate_size > 0
+        has_dec_cov = self.decoder_covariate_size > 0
+        has_static = (self.static_size > 0) and (self.static_hidden_size > 0)
 
-        if self.decoder_covariate_size > 0:
-            encoder_y = torch.cat(
-                (
-                    encoder_y,
-                    decoder_x_t.reshape(batch_size, -1),
-                ),
-                1,
-            )
-
-        # Static exogenous
-        if (self.static_size > 0) and (self.static_hidden_size > 0):
-            x_s = self.static_encoder(x_s)
-            encoder_y = torch.cat((encoder_y, x_s), 1)
+        if has_enc_cov or has_dec_cov or has_static:
+            parts = [encoder_y]
+            if has_enc_cov:
+                parts.append(encoder_x_t.reshape(batch_size, -1))
+            if has_dec_cov:
+                parts.append(decoder_x_t.reshape(batch_size, -1))
+            if has_static:
+                parts.append(self.static_encoder(x_s))
+            encoder_y = torch.cat(parts, dim=1)
 
         # Compute local projection weights and projection
         theta = self.layers(encoder_y)
@@ -311,6 +376,10 @@ class NHiTS(nn.Module):
         self.context_length = context_length
         self.output_size = output_size
         self.naive_level = naive_level
+        self._unit_outputs = all(s == 1 for s in output_size)
+        self._repeats_cache: dict[torch.device, torch.Tensor] = {}
+        if not self._unit_outputs:
+            self._output_size_list = list(output_size)
 
         blocks = self.create_stack(
             n_blocks=n_blocks,
@@ -415,23 +484,33 @@ class NHiTS(nn.Module):
         # encoder_mask = encoder_mask.flip(dims=(-1,))
         encoder_mask = encoder_mask.unsqueeze(-1)
 
-        level = encoder_y[:, -1:].repeat(
-            1, self.prediction_length, 1
-        )  # Level with Naive1
-        forecast_level = level.repeat_interleave(
-            torch.tensor(self.output_size, device=level.device), dim=2
-        )
-
         # level with last available observation
         if self.naive_level:
+            last_obs = encoder_y[:, -1:]
+            if self._unit_outputs:
+                forecast_level = last_obs.expand(-1, self.prediction_length, -1)
+            else:
+                repeats = self._repeats_cache.get(encoder_y.device)
+                if repeats is None:
+                    repeats = torch.tensor(
+                        self._output_size_list,
+                        dtype=torch.long,
+                        device=encoder_y.device,
+                    )
+                    self._repeats_cache[encoder_y.device] = repeats
+                forecast_level = last_obs.expand(
+                    -1, self.prediction_length, -1
+                ).repeat_interleave(repeats, dim=2)
             block_forecasts = [forecast_level]
-            block_backcasts = [encoder_y[:, -1:].repeat(1, self.context_length, 1)]
+            block_backcasts = [last_obs.expand(-1, self.context_length, -1)]
 
-            forecast = block_forecasts[0]
+            forecast = forecast_level
         else:
             block_forecasts = []
             block_backcasts = []
-            forecast = torch.zeros_like(forecast_level, device=forecast_level.device)
+            forecast = encoder_y.new_zeros(
+                (encoder_y.size(0), self.prediction_length, sum(self.output_size))
+            )
 
         # forecast by block
         for block in self.blocks:
