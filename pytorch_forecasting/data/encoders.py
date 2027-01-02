@@ -622,15 +622,18 @@ class TorchNormalizer(
                 self.scale_ = 1.0
 
         elif self.method == "standard":
+            # sample standard deviation, a single value gets a scale of eps
             if isinstance(y_center, torch.Tensor):
                 self.center_ = torch.mean(y_center, dim=-1)
-                self.scale_ = torch.std(y_scale, dim=-1) + eps
+                ddof = 1 if y_scale.size(-1) > 1 else 0
+                self.scale_ = torch.std(y_scale, dim=-1, correction=ddof) + eps
             elif isinstance(y_center, np.ndarray):
                 self.center_ = np.mean(y_center, axis=-1)
-                self.scale_ = np.std(y_scale, axis=-1, ddof=1) + eps
+                ddof = 1 if y_scale.shape[-1] > 1 else 0
+                self.scale_ = np.std(y_scale, axis=-1, ddof=ddof) + eps
             else:
                 self.center_ = np.mean(y_center)
-                self.scale_ = np.std(y_scale, ddof=1) + eps
+                self.scale_ = np.std(y_scale, ddof=1 if len(y_scale) > 1 else 0) + eps
             # correct numpy scalar dtype promotion, e.g. fix type from
             # `np.float32(0.0) + 1e-8` gives `np.float64(1e-8)`
             if isinstance(self.scale_, np.ndarray):
@@ -1041,7 +1044,7 @@ class GroupNormalizer(TorchNormalizer):
             if self.method == "standard":
                 self.norm_ = {
                     "center": np.mean(y),
-                    "scale": np.std(y, ddof=1) + eps,
+                    "scale": np.std(y, ddof=1 if len(y) > 1 else 0) + eps,
                 }  # center and scale
             else:
                 quantiles = np.quantile(
