@@ -87,13 +87,27 @@ class SOFTS(BaseModel):
         self.target_dim = self.metadata.get("target", 1)
 
         self.use_revin = use_revin
-        self.n_quantiles = (
-            len(loss.quantiles)
-            if hasattr(loss, "quantiles") and loss.quantiles is not None
-            else 1
-        )
+        self.n_quantiles = self._resolve_n_quantiles(loss)
 
         self._init_network(hidden_size, d_core, d_ff, n_layers, dropout)
+
+    @classmethod
+    def _resolve_n_quantiles(cls, loss: nn.Module) -> int:
+        """Infer the number of quantiles for single or composite losses."""
+        metrics = getattr(loss, "metrics", None)
+        if isinstance(metrics, (list, tuple, nn.ModuleList)):
+            counts = [cls._resolve_n_quantiles(m) for m in metrics]
+            unique = set(counts)
+            if len(unique) != 1:
+                raise ValueError(
+                    "All losses in a composite loss must produce the same "
+                    f"number of quantiles, got {counts}."
+                )
+            return counts[0]
+        quantiles = getattr(loss, "quantiles", None)
+        if quantiles is not None:
+            return len(quantiles)
+        return 1
 
     def _init_network(self, d_model, d_core, d_ff, n_layers, dropout):
         # Normalization
@@ -190,20 +204,152 @@ class SOFTS(BaseModel):
     def transform_output(
         self,
         y_hat: torch.Tensor | list[torch.Tensor],
-        target_scale: torch.Tensor | dict[str, torch.Tensor] | None,
+        target_scale: torch.Tensor
+        | list[torch.Tensor]
+        | dict[str, torch.Tensor]
+        | None,
     ) -> torch.Tensor | list[torch.Tensor]:
         """
         Transform the output of the model back to the original scale.
 
-        Support:
-        - EncoderDecoderTimeSeriesDataModule: target_scale is a scalar tensor
+        Supports:
+        - ``None``: returns ``y_hat`` unchanged.
+        - ``torch.Tensor``: univariate scalar/1D scale from
+          ``EncoderDecoderTimeSeriesDataModule`` (or batched per-target tensor).
+        - ``list[torch.Tensor]`` / ``tuple[torch.Tensor, ...]``: per-target scales
+          emitted by ``EncoderDecoderTimeSeriesDataModule`` for multivariate targets.
+        - ``dict[str, torch.Tensor]``: mapping containing ``"scale"`` and optional
+          ``"center"``.
         """
         if target_scale is None:
             return y_hat
 
-        # EncoderDecoderTimeSeriesDataModule provides a plain tensor
+        if isinstance(target_scale, dict):
+            if "scale" not in target_scale:
+                raise ValueError(
+                    "Cannot transform output without 'scale' in target_scale."
+                )
+            raw_scale = target_scale["scale"]
+            scale = (
+                [s.to(device=self.device) for s in raw_scale]
+                if isinstance(raw_scale, (list, tuple))
+                else raw_scale.to(device=self.device)
+            )
+            raw_center = target_scale.get("center")
+            center = (
+                None
+                if raw_center is None
+                else (
+                    [c.to(device=self.device) for c in raw_center]
+                    if isinstance(raw_center, (list, tuple))
+                    else raw_center.to(device=self.device)
+                )
+            )
+            return self._apply_scale(y_hat, scale, center)
+
         if isinstance(target_scale, torch.Tensor):
-            scale = target_scale
-            while scale.dim() < y_hat.dim():
-                scale = scale.unsqueeze(-1)
-            return y_hat * scale
+            return self._apply_scale(y_hat, target_scale.to(device=self.device))
+
+        if isinstance(target_scale, (list, tuple)):
+            scales = [s.to(device=self.device) for s in target_scale]
+            if isinstance(y_hat, (list, tuple)):
+                if len(scales) != len(y_hat):
+                    raise ValueError(
+                        f"Number of target scales ({len(scales)}) must match "
+                        f"number of targets ({len(y_hat)})."
+                    )
+                return [
+                    self._apply_scale(y, s) for y, s in zip(y_hat, scales, strict=True)
+                ]
+            if all(s.dim() == 0 for s in scales):
+                scale = torch.stack(scales, dim=-1)
+                return y_hat * scale
+            if len(scales) == y_hat.shape[0]:
+                stacked = torch.stack(
+                    [s if s.dim() > 0 else s.unsqueeze(0) for s in scales], dim=-1
+                )
+                if stacked.dim() == 2 and y_hat.dim() >= 3:
+                    return y_hat * self._align_param(stacked, y_hat)
+                return y_hat * stacked
+            scale = torch.stack(scales, dim=-1)
+            return y_hat * self._align_param(scale, y_hat)
+
+        raise TypeError(
+            f"Unsupported target_scale type: {type(target_scale).__name__}."
+        )
+
+    def _apply_scale(
+        self,
+        y_hat: torch.Tensor | list[torch.Tensor],
+        scale: torch.Tensor | list[torch.Tensor],
+        center: torch.Tensor | list[torch.Tensor] | None = None,
+    ) -> torch.Tensor | list[torch.Tensor]:
+        if isinstance(y_hat, (list, tuple)):
+            if isinstance(scale, (list, tuple)):
+                if len(scale) != len(y_hat):
+                    raise ValueError(
+                        f"Number of target scales ({len(scale)}) must match "
+                        f"number of targets ({len(y_hat)})."
+                    )
+                centers = (
+                    center
+                    if isinstance(center, (list, tuple))
+                    else [center] * len(y_hat)
+                )
+                return [
+                    self._apply_scale(
+                        y,
+                        s.to(device=self.device) if isinstance(s, torch.Tensor) else s,
+                        c.to(device=self.device) if isinstance(c, torch.Tensor) else c,
+                    )
+                    for y, s, c in zip(y_hat, scale, centers, strict=True)
+                ]
+            scale_t = (
+                scale.to(device=self.device)
+                if isinstance(scale, torch.Tensor)
+                else scale
+            )
+            center_t = (
+                center.to(device=self.device)
+                if isinstance(center, torch.Tensor)
+                else center
+            )
+            return [self._apply_scale(y, scale_t, center_t) for y in y_hat]
+        if isinstance(scale, (list, tuple)):
+            scale = torch.stack([s.to(device=self.device) for s in scale], dim=-1)
+        else:
+            scale = scale.to(device=self.device)
+        scale_aligned = self._align_param(scale, y_hat)
+        out = y_hat * scale_aligned
+        if center is not None:
+            if isinstance(center, (list, tuple)):
+                center = torch.stack([c.to(device=self.device) for c in center], dim=-1)
+            else:
+                center = center.to(device=self.device)
+            center_aligned = self._align_param(center, y_hat)
+            out = out + center_aligned
+        return out
+
+    @staticmethod
+    def _align_param(param: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        """Align a per-target scale/center tensor to ``target`` shape."""
+        if param.dim() == 0:
+            return param
+        if (
+            param.dim() == 2
+            and target.dim() >= 3
+            and param.shape == (target.shape[0], target.shape[2])
+        ):
+            p = param
+            while p.dim() < target.dim() - 1:
+                p = p.unsqueeze(-1)
+            return p.unsqueeze(1)
+        if (
+            param.dim() == 1
+            and target.dim() >= 2
+            and param.shape[0] == target.shape[-1]
+        ):
+            return param.view(*([1] * (target.dim() - 1)), param.shape[0])
+        while param.dim() < target.dim():
+            param = param.unsqueeze(-1)
+        return param
