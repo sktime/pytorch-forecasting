@@ -1,7 +1,129 @@
+import math
+
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from pytorch_forecasting.layers._recurrent._mlstm.cell import mLSTMCell
+
+_SCAN_CHUNK_SIZE = 16
+
+
+def _normalize_norm_state(n: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
+    if n.dtype in (torch.float16, torch.bfloat16):
+        n_f = n.float()
+        return (n_f / (torch.linalg.vector_norm(n_f, dim=-1, keepdim=True) + eps)).to(
+            n.dtype
+        )
+    return n / (torch.linalg.vector_norm(n, dim=-1, keepdim=True) + eps)
+
+
+def _parallel_chunk_scan(
+    f: torch.Tensor,
+    u: torch.Tensor,
+    w: torch.Tensor,
+    c0: torch.Tensor,
+    n0: torch.Tensor,
+    chunk_size: int = _SCAN_CHUNK_SIZE,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute c_t = f_t * c_{t-1} + u_t and n_t = f_t * n_{t-1} + w_t across T.
+
+    Uses a two-level parallel-chunk prefix scan:
+    1. Run a ``chunk_size``-step recurrence across all ``B * M`` chunks in parallel
+       (reducing sequential depth and autograd chain length by ``M``x while keeping
+       memory traffic O(B*T*H)).
+    2. Combine the ``M`` chunk summaries with an exact Hillis-Steele prefix scan
+       (O(log M) steps) and propagate inter-chunk carries using intra-chunk
+       cumulative forget products.
+    """
+    batch_size, seq_len, hidden_size = f.shape
+    no_grad = not torch.is_grad_enabled()
+
+    if seq_len == 0:
+        empty = f.new_empty((batch_size, 0, hidden_size))
+        return empty, empty
+
+    if seq_len <= chunk_size:
+        cs = torch.empty_like(u)
+        ns = torch.empty_like(w)
+        c_cur = c0.clone() if no_grad else c0
+        n_cur = n0.clone() if no_grad else n0
+        for t in range(seq_len):
+            ft = f[:, t]
+            if no_grad:
+                c_cur.mul_(ft).add_(u[:, t])
+                n_cur.mul_(ft).add_(w[:, t])
+            else:
+                c_cur = torch.addcmul(u[:, t], ft, c_cur)
+                n_cur = torch.addcmul(w[:, t], ft, n_cur)
+            cs[:, t] = c_cur
+            ns[:, t] = n_cur
+        return cs, ns
+
+    pad = (chunk_size - (seq_len % chunk_size)) % chunk_size
+    if pad:
+        fp = F.pad(f, (0, 0, 0, pad, 0, 0), value=1.0)
+        up = F.pad(u, (0, 0, 0, pad, 0, 0), value=0.0)
+        wp = F.pad(w, (0, 0, 0, pad, 0, 0), value=0.0)
+    else:
+        fp, up, wp = f, u, w
+
+    num_chunks = fp.size(1) // chunk_size
+    fb = fp.view(batch_size, num_chunks, chunk_size, hidden_size)
+    ub = up.view(batch_size, num_chunks, chunk_size, hidden_size)
+    wb = wp.view(batch_size, num_chunks, chunk_size, hidden_size)
+
+    c_loc = torch.empty_like(ub)
+    n_loc = torch.empty_like(wb)
+    c_cur = fb.new_zeros((batch_size, num_chunks, hidden_size))
+    n_cur = fb.new_zeros((batch_size, num_chunks, hidden_size))
+    c_cur[:, 0] = c0
+    n_cur[:, 0] = n0
+    for j in range(chunk_size):
+        fj = fb[:, :, j]
+        if no_grad:
+            c_cur.mul_(fj).add_(ub[:, :, j])
+            n_cur.mul_(fj).add_(wb[:, :, j])
+        else:
+            c_cur = torch.addcmul(ub[:, :, j], fj, c_cur)
+            n_cur = torch.addcmul(wb[:, :, j], fj, n_cur)
+        c_loc[:, :, j] = c_cur
+        n_loc[:, :, j] = n_cur
+
+    p_in = torch.cumprod(fb[:, 1:], dim=2)
+    a_blk = torch.cat(
+        [fb.new_ones((batch_size, 1, hidden_size)), p_in[:, :, -1]], dim=1
+    )
+    c_blk = c_loc[:, :, -1]
+    n_blk = n_loc[:, :, -1]
+
+    stride = 1
+    while stride < num_chunks:
+        a_cur = a_blk[:, stride:]
+        c_blk = torch.cat(
+            [c_blk[:, :stride], c_blk[:, stride:] + a_cur * c_blk[:, :-stride]], dim=1
+        )
+        n_blk = torch.cat(
+            [n_blk[:, :stride], n_blk[:, stride:] + a_cur * n_blk[:, :-stride]], dim=1
+        )
+        if stride * 2 < num_chunks:
+            a_blk = torch.cat([a_blk[:, :stride], a_cur * a_blk[:, :-stride]], dim=1)
+        stride *= 2
+
+    if no_grad:
+        c_loc[:, 1:].addcmul_(p_in, c_blk[:, :-1].unsqueeze(2))
+        n_loc[:, 1:].addcmul_(p_in, n_blk[:, :-1].unsqueeze(2))
+    else:
+        c_loc = torch.cat(
+            [c_loc[:, :1], c_loc[:, 1:] + p_in * c_blk[:, :-1].unsqueeze(2)], dim=1
+        )
+        n_loc = torch.cat(
+            [n_loc[:, :1], n_loc[:, 1:] + p_in * n_blk[:, :-1].unsqueeze(2)], dim=1
+        )
+
+    cs = c_loc.reshape(batch_size, num_chunks * chunk_size, hidden_size)[:, :seq_len]
+    ns = n_loc.reshape(batch_size, num_chunks * chunk_size, hidden_size)[:, :seq_len]
+    return cs, ns
 
 
 class mLSTMLayer(nn.Module):
@@ -93,53 +215,81 @@ class mLSTMLayer(nn.Module):
                 - n : torch.Tensor
         """
 
-        x = x.transpose(0, 1)
+        x = x.transpose(0, 1).contiguous()
         batch_size, seq_len, _ = x.size()
 
         if h is None or c is None or n is None:
-            h, c, n = self.init_hidden(batch_size)
+            h, c, n = self.init_hidden(batch_size, device=x.device, dtype=x.dtype)
+        else:
+            h = h.to(device=x.device, dtype=x.dtype)
+            c = c.to(device=x.device, dtype=x.dtype)
+            n = n.to(device=x.device, dtype=x.dtype)
 
-        outputs = []
+        if seq_len == 0:
+            return x.new_empty((0, batch_size, self.hidden_size)), (h, c, n)
 
-        for t in range(seq_len):
-            layer_input = x[:, t, :]
-            next_hidden_states = []
-            next_cell_states = []
-            next_norm_states = []
+        layer_input = x
+        inv_sqrt_h = 1.0 / math.sqrt(self.hidden_size)
+        next_hidden_states = []
+        next_cell_states = []
+        next_norm_states = []
 
-            for i, cell in enumerate(self.cells):
-                h_i, c_i, n_i = cell(layer_input, h[i], c[i], n[i])
+        for i, cell in enumerate(self.cells):
+            x_d = cell.dropout(layer_input)
+            k = cell.Wk(x_d) * inv_sqrt_h
+            v = cell.Wv(x_d)
+            i_gate = cell.Wi(x_d)
+            f_gate = cell.Wf(x_d)
+            o_gate = cell.Wo(x_d)
 
-                if self.residual_conn and i > 0:
-                    h_i = h_i + layer_input
+            if cell.layer_norm:
+                k = cell.ln_k(k)
+                v = cell.ln_v(v)
+                i_gate = cell.ln_i(i_gate)
+                f_gate = cell.ln_f(f_gate)
+                o_gate = cell.ln_o(o_gate)
 
-                layer_input = h_i
+            i_act = torch.sigmoid(i_gate)
+            f_act = torch.sigmoid(f_gate)
+            o_act = torch.sigmoid(o_gate)
 
-                next_hidden_states.append(h_i)
-                next_cell_states.append(c_i)
-                next_norm_states.append(n_i)
+            # Eliminate O(B*H^2) outer product: sum_d (k_d * v_j) == (sum_d k_d) * v_j
+            k_sum = k.sum(dim=-1, keepdim=True)
+            u = (k_sum * v) * i_act
+            w = i_act * k
 
-            h = torch.stack(next_hidden_states)
-            c = torch.stack(next_cell_states)
-            n = torch.stack(next_norm_states)
+            cs, ns = _parallel_chunk_scan(f_act, u, w, c[i], n[i])
+            normalized_n = _normalize_norm_state(ns, eps=1e-8)
+            out = o_act * torch.tanh(cs * normalized_n)
 
-            outputs.append(h[-1])
+            if self.residual_conn and i > 0:
+                out = out + layer_input
 
-        output = torch.stack(outputs, dim=1)
+            layer_input = out
+            next_hidden_states.append(out[:, -1])
+            next_cell_states.append(cs[:, -1])
+            next_norm_states.append(ns[:, -1])
 
-        output = output.transpose(0, 1)
+        h = torch.stack(next_hidden_states)
+        c = torch.stack(next_cell_states)
+        n = torch.stack(next_norm_states)
+
+        output = layer_input.transpose(0, 1).contiguous()
 
         return output, (h, c, n)
 
-    def init_hidden(self, batch_size, device=None):
+    def init_hidden(self, batch_size, device=None, dtype=None):
         """
         Initialize hidden, cell, and normalization states for all layers.
         """
+        ref = self.cells[0].Wk.weight
         if device is None:
-            device = next(self.parameters()).device
+            device = ref.device
+        if dtype is None:
+            dtype = ref.dtype
         hidden_states, cell_states, norm_states = zip(
             *[
-                self.cells[i].init_hidden(batch_size, device=device)
+                self.cells[i].init_hidden(batch_size, device=device, dtype=dtype)
                 for i in range(self.num_layers)
             ]
         )

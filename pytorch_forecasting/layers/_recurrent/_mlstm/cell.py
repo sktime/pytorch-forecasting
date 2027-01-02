@@ -94,9 +94,9 @@ class mLSTMCell(nn.Module):
         """
 
         batch_size = x.size(0)
-        assert (
-            x.dim() == 2
-        ), f"Input should be 2D (batch_size, input_size), got {x.dim()}D"
+        assert x.dim() == 2, (
+            f"Input should be 2D (batch_size, input_size), got {x.dim()}D"
+        )
         assert h_prev.size() == (
             batch_size,
             self.hidden_size,
@@ -111,14 +111,11 @@ class mLSTMCell(nn.Module):
         ), f"n_prev shape mismatch: {n_prev.size()}"
 
         x = self.dropout(x)
-        h_prev = self.dropout(h_prev)
 
-        q = self.Wq(x)
         k = self.Wk(x) / math.sqrt(self.hidden_size)
         v = self.Wv(x)
 
         if self.layer_norm:
-            q = self.ln_q(q)
             k = self.ln_k(k)
             v = self.ln_v(v)
 
@@ -126,31 +123,35 @@ class mLSTMCell(nn.Module):
         f = self.sigmoid(self.ln_f(self.Wf(x)) if self.layer_norm else self.Wf(x))
         o = self.sigmoid(self.ln_o(self.Wo(x)) if self.layer_norm else self.Wo(x))
 
-        k_expanded = k.unsqueeze(-1)
-        v_expanded = v.unsqueeze(-2)
+        kv_sum = k.sum(dim=-1, keepdim=True) * v
 
-        kv_interaction = k_expanded @ v_expanded
-
-        kv_sum = kv_interaction.sum(dim=1)
-
-        c = f * c_prev + i * kv_sum
-        n = f * n_prev + i * k
+        c = torch.addcmul(i * kv_sum, f, c_prev)
+        n = torch.addcmul(i * k, f, n_prev)
 
         epsilon = 1e-8
-        normalized_n = n / (torch.norm(n, dim=-1, keepdim=True) + epsilon)
+        if n.dtype in (torch.float16, torch.bfloat16):
+            norm_n = torch.linalg.vector_norm(n.float(), dim=-1, keepdim=True)
+            normalized_n = (n.float() / (norm_n + epsilon)).to(n.dtype)
+        else:
+            normalized_n = n / (
+                torch.linalg.vector_norm(n, dim=-1, keepdim=True) + epsilon
+            )
         h = o * self.tanh(c * normalized_n)
 
         return h, c, n
 
-    def init_hidden(self, batch_size, device=None):
+    def init_hidden(self, batch_size, device=None, dtype=None):
         """
         Initialize hidden, cell, and normalization states.
         """
+        ref = self.Wk.weight
         if device is None:
-            device = next(self.parameters()).device
+            device = ref.device
+        if dtype is None:
+            dtype = ref.dtype
         shape = (batch_size, self.hidden_size)
         return (
-            torch.zeros(shape, device=device),
-            torch.zeros(shape, device=device),
-            torch.zeros(shape, device=device),
+            torch.zeros(shape, device=device, dtype=dtype),
+            torch.zeros(shape, device=device, dtype=dtype),
+            torch.zeros(shape, device=device, dtype=dtype),
         )
