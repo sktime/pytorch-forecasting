@@ -5,6 +5,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+def _is_autocast_active() -> bool:
+    try:
+        return torch.is_autocast_enabled("cpu") or torch.is_autocast_enabled("cuda")
+    except TypeError:
+        return torch.is_autocast_enabled() or torch.is_autocast_cpu_enabled()
+
+
 class FreTSCore(nn.Module):
     """Core FreTS algorithm.
 
@@ -185,6 +192,9 @@ class FreTSCore(nn.Module):
         ``rfft(u * e) == rfft(u) * e``, running a 3D FFT on ``(B, N, T)``
         instead of a 4D FFT on ``(B, N, T, embed_size)``.
         """
+        fft_dtype = torch.promote_types(u.dtype, self.embeddings.dtype)
+        if u.dtype != fft_dtype:
+            u = u.to(fft_dtype)
         u_f = torch.fft.rfft(u, dim=2, norm="ortho")
         ur = u_f.real.unsqueeze(-1)
         ui = u_f.imag.unsqueeze(-1)
@@ -231,6 +241,9 @@ class FreTSCore(nn.Module):
 
     def _mlp_channel_from_rank1(self, u: torch.Tensor) -> torch.Tensor:
         """Run channel frequency MLP directly on unexpanded ``(B, N, T)`` series."""
+        fft_dtype = torch.promote_types(u.dtype, self.embeddings.dtype)
+        if u.dtype != fft_dtype:
+            u = u.to(fft_dtype)
         u_t = u.transpose(1, 2)  # (B, T, N)
         u_f = torch.fft.rfft(u_t, dim=2, norm="ortho")
         ur = u_f.real.unsqueeze(-1)
@@ -248,18 +261,22 @@ class FreTSCore(nn.Module):
     ) -> torch.Tensor:
         """Fuse temporal ``irfft`` + rank-1 bias addition + ``fc[0]`` via Parseval.
 
-        For real ``fc[0]`` weights ``W1`` reshaped to ``(H, T, D)`` with
-        orthonormal ``rfft`` ``W1_hat``:
-        ``<irfft(O, norm='ortho'), W1> == sum_k c_k Re(O[k] * W1_hat[k])``
-        where ``c_k = 1`` at DC/Nyquist and ``2`` on interior bins, and the
-        rank-1 bias ``u * embeddings`` projects through ``W1`` via a small
-        ``(T, H)`` reduction.
+        For small ``B * N < H``, transforming ``H * D`` weight rows costs more
+        than transforming ``B * N * D`` output rows, so dispatch directly to
+        the time-domain ``irfft`` + ``fc`` head in that regime.
         """
         B, N, _, D = o_re.shape
         T = self.context_length
         fc0 = self.fc[0]
         H = fc0.out_features
+
+        if B * N < H:
+            y = torch.fft.irfft(torch.complex(o_re, o_im), n=T, dim=2, norm="ortho")
+            out = y + u.unsqueeze(-1) * self.embeddings.to(y.dtype)
+            return self.fc(out.reshape(B * N, T * D)).view(B, N, -1).permute(0, 2, 1)
+
         no_grad = not torch.is_grad_enabled()
+        autocast_active = _is_autocast_active()
 
         w1_td = fc0.weight.view(H, T, D)
         w1_f = torch.fft.rfft(w1_td, dim=1, norm="ortho")
@@ -272,7 +289,7 @@ class FreTSCore(nn.Module):
         o_im_2d = o_im.reshape(B * N, -1)
         w_re_t = w1_f.real.reshape(H, -1).t()
         w_im_t = w1_f.imag.reshape(H, -1).t()
-        if w_re_t.dtype != o_re.dtype:
+        if not autocast_active and w_re_t.dtype != o_re.dtype:
             w_re_t = w_re_t.to(o_re.dtype)
             w_im_t = w_im_t.to(o_im.dtype)
 
@@ -280,17 +297,19 @@ class FreTSCore(nn.Module):
         e = self.embeddings.to(w1_td.dtype)
         w1_bd = (e @ w1_td.reshape(H * T, D).t()).view(H, T).t()
         u_2d = u.reshape(B * N, T)
-        if u_2d.dtype != w1_bd.dtype:
+        if not autocast_active and u_2d.dtype != w1_bd.dtype:
             u_2d = u_2d.to(w1_bd.dtype)
 
-        if no_grad:
+        if no_grad and not autocast_active:
             h = torch.mm(o_re_2d, w_re_t)
             h.addmm_(o_im_2d, w_im_t)
             h.addmm_(u_2d, w1_bd)
             h.add_(fc0.bias)
         else:
-            h = torch.addmm(torch.mm(o_re_2d, w_re_t), o_im_2d, w_im_t)
-            h = h + torch.mm(u_2d, w1_bd) + fc0.bias
+            h = torch.mm(o_re_2d, w_re_t)
+            h = torch.addmm(h, o_im_2d, w_im_t)
+            h = torch.addmm(h, u_2d, w1_bd)
+            h = h + fc0.bias
 
         out = self.fc[2](self.fc[1](h))
         return out.view(B, N, -1).permute(0, 2, 1)
@@ -308,7 +327,6 @@ class FreTSCore(nn.Module):
         torch.Tensor
             Forecast of shape ``(B, prediction_length, N)``.
         """
-        B, T, N = x.shape
         u = x.transpose(1, 2)  # (B, N, T)
 
         if not self.channel_independence:

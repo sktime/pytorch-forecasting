@@ -172,3 +172,45 @@ def test_frets_core_state_dict_unchanged_and_eval_parity():
         assert y_direct.is_complex()
         assert y_direct.shape == (4, 6, 11, 16)
     assert torch.allclose(out, ref, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("channel_independence", [True, False])
+@pytest.mark.parametrize(
+    "batch_size,n_channels,hidden_size",
+    [
+        (1, 1, 16),  # B * N < H (direct irfft head)
+        (4, 4, 8),  # B * N >= H (Parseval fused head)
+    ],
+)
+def test_frets_core_small_batch_autocast_and_low_precision_input(
+    channel_independence, batch_size, n_channels, hidden_size
+):
+    torch.manual_seed(17)
+    mod = FreTSCore(
+        context_length=16,
+        prediction_length=4,
+        n_channels=n_channels,
+        embed_size=8,
+        hidden_size=hidden_size,
+        channel_independence=channel_independence,
+    )
+    x = torch.randn(batch_size, 16, n_channels)
+
+    # Autocast under both no_grad (validation/inference) and grad-enabled modes
+    with torch.no_grad(), torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        out_eval = mod(x)
+    assert out_eval.shape == (batch_size, 4, n_channels)
+    assert torch.isfinite(out_eval).all()
+
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        out_train = mod(x)
+    assert out_train.shape == (batch_size, 4, n_channels)
+    assert torch.isfinite(out_train).all()
+
+    # Low-precision input with FP32 parameters must promote before rfft
+    for low_dtype in (torch.bfloat16, torch.float16):
+        x_low = x.to(low_dtype)
+        out_low = mod(x_low)
+        ref_low = _reference_frets_forward(mod, x_low)
+        assert out_low.shape == ref_low.shape
+        assert torch.allclose(out_low, ref_low, atol=1e-2, rtol=1e-2)
