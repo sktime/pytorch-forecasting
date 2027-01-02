@@ -104,16 +104,19 @@ class IdentityBasis(nn.Module):
         key = (mode, n_theta, device, dtype)
         op = self._interp_cache.get(key)
         if op is None:
-            if mode == "cubic":
-                op = _build_cubic_interp_matrix(
-                    n_theta, self.forecast_size, device, dtype
-                )
-            elif mode == "linear":
-                op = _build_linear_interp_matrix(
-                    n_theta, self.forecast_size, device, dtype
-                )
-            else:
-                op = _build_nearest_index(n_theta, self.forecast_size, device)
+            # Build cached constant operators outside inference_mode so a first
+            # eval/predict call does not poison subsequent training backward passes.
+            with torch.inference_mode(False), torch.no_grad():
+                if mode == "cubic":
+                    op = _build_cubic_interp_matrix(
+                        n_theta, self.forecast_size, device, dtype
+                    )
+                elif mode == "linear":
+                    op = _build_linear_interp_matrix(
+                        n_theta, self.forecast_size, device, dtype
+                    )
+                else:
+                    op = _build_nearest_index(n_theta, self.forecast_size, device)
             self._interp_cache[key] = op
         return op
 
@@ -129,15 +132,21 @@ class IdentityBasis(nn.Module):
         n_theta = knots.size(1)
 
         if self.interpolation_mode == "nearest":
-            idx = self._get_interp_operator(
-                "nearest", n_theta, knots.device, knots.dtype
-            )
-            forecast = knots.index_select(1, idx)
+            if n_theta == self.forecast_size:
+                forecast = knots
+            else:
+                idx = self._get_interp_operator(
+                    "nearest", n_theta, knots.device, knots.dtype
+                )
+                forecast = knots.index_select(1, idx)
         elif self.interpolation_mode == "linear":
-            weight = self._get_interp_operator(
-                "linear", n_theta, knots.device, knots.dtype
-            )
-            forecast = torch.mm(knots, weight)
+            if n_theta == self.forecast_size:
+                forecast = knots
+            else:
+                weight = self._get_interp_operator(
+                    "linear", n_theta, knots.device, knots.dtype
+                )
+                forecast = torch.mm(knots, weight)
         elif "cubic" in self.interpolation_mode:
             weight = self._get_interp_operator(
                 "cubic", n_theta, knots.device, knots.dtype
@@ -492,11 +501,12 @@ class NHiTS(nn.Module):
             else:
                 repeats = self._repeats_cache.get(encoder_y.device)
                 if repeats is None:
-                    repeats = torch.tensor(
-                        self._output_size_list,
-                        dtype=torch.long,
-                        device=encoder_y.device,
-                    )
+                    with torch.inference_mode(False), torch.no_grad():
+                        repeats = torch.tensor(
+                            self._output_size_list,
+                            dtype=torch.long,
+                            device=encoder_y.device,
+                        )
                     self._repeats_cache[encoder_y.device] = repeats
                 forecast_level = last_obs.expand(
                     -1, self.prediction_length, -1

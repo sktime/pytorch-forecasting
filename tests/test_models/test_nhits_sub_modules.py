@@ -161,3 +161,33 @@ def test_nhits_stack_matches_reference_with_and_without_covariates(
         assert torch.allclose(backcast, residuals, atol=1e-5, rtol=1e-5)
         assert torch.allclose(b_fc, torch.stack(ref_b_fc, dim=-1), atol=1e-5, rtol=1e-5)
         assert torch.allclose(b_bc, torch.stack(ref_b_bc, dim=-1), atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("mode", ["nearest", "linear", "cubic-8"])
+def test_identity_basis_inference_mode_then_backward_and_identity_fast_path(mode):
+    torch.manual_seed(3)
+    # 1. First forward inside inference_mode must not break subsequent backward
+    basis = IdentityBasis(backcast_size=24, forecast_size=32, interpolation_mode=mode)
+    fc_in = torch.randn(4, 8)
+    with torch.inference_mode():
+        bc_inf, fc_inf = basis(torch.zeros(4, 24), fc_in, None, None)
+    assert fc_inf.shape == (4, 32)
+
+    bc = torch.randn(4, 24, requires_grad=True)
+    fc = fc_in.clone().requires_grad_(True)
+    bc_out, fc_out = basis(bc, fc, None, None)
+    assert torch.equal(fc_out, fc_inf)
+    fc_out.sum().backward()
+    assert fc.grad is not None and torch.isfinite(fc.grad).all()
+
+    # 2. Equal-length linear/nearest interpolation skips dense identity matrix
+    if mode in ("linear", "nearest"):
+        basis_id = IdentityBasis(
+            backcast_size=64, forecast_size=64, interpolation_mode=mode
+        )
+        fc_same = torch.randn(4, 64, requires_grad=True)
+        _, out_same = basis_id(torch.empty(4, 64), fc_same, None, None)
+        assert len(basis_id._interp_cache) == 0
+        assert torch.equal(out_same, fc_same)
+        out_same.sum().backward()
+        assert torch.allclose(fc_same.grad, torch.ones_like(fc_same))
