@@ -12,6 +12,8 @@ from pytorch_forecasting.data import NaNLabelEncoder
 from pytorch_forecasting.data.encoders import TorchNormalizer
 from pytorch_forecasting.metrics import (
     MAE,
+    MASE,
+    RMSE,
     SMAPE,
     BetaDistributionLoss,
     ImplicitQuantileNetworkDistributionLoss,
@@ -24,6 +26,7 @@ from pytorch_forecasting.metrics import (
 from pytorch_forecasting.metrics.base_metrics import (
     AggregationMetric,
     CompositeMetric,
+    Metric,
 )
 
 
@@ -631,3 +634,146 @@ def test_composite_metric_immutability():
     assert base is not rscaled
     assert base._weights == original_weights
     assert rscaled._weights == [w * 3.0 for w in original_weights]
+
+
+def test_composite_metric_inherits_metric_and_rescale_parameters():
+    point_composite = RMSE() + MAE()
+    assert isinstance(point_composite, Metric)
+    assert point_composite.name == "CompositeMetric"
+    assert point_composite.quantiles is None
+
+    quantile_composite = 0.5 * QuantileLoss(quantiles=[0.1, 0.5, 0.9])
+    assert isinstance(quantile_composite, Metric)
+    assert quantile_composite.quantiles == [0.1, 0.5, 0.9]
+
+    normalizer = TorchNormalizer(center=True)
+    target = torch.linspace(1.0, 10.0, 20)
+    normalizer.fit(target)
+    target_scale = normalizer.get_parameters().unsqueeze(0).expand(2, -1)
+
+    point_params = torch.randn(2, 3, 1)
+    torch.testing.assert_close(
+        point_composite.rescale_parameters(
+            point_params, target_scale=target_scale, encoder=normalizer
+        ),
+        RMSE().rescale_parameters(
+            point_params, target_scale=target_scale, encoder=normalizer
+        ),
+    )
+
+    # Empty CompositeMetric falls back to Metric.rescale_parameters
+    torch.testing.assert_close(
+        CompositeMetric().rescale_parameters(
+            point_params, target_scale=target_scale, encoder=normalizer
+        ),
+        Metric().rescale_parameters(
+            point_params, target_scale=target_scale, encoder=normalizer
+        ),
+    )
+
+    # Distribution loss delegates rescale_parameters to the underlying metric
+    dist_loss = NormalDistributionLoss()
+    dist_composite = 0.5 * dist_loss
+    dist_params = torch.randn(2, 3, 2)
+    rescaled = dist_composite.rescale_parameters(
+        dist_params, target_scale=target_scale, encoder=normalizer
+    )
+    expected = dist_loss.rescale_parameters(
+        dist_params, target_scale=target_scale, encoder=normalizer
+    )
+    assert rescaled.shape == (2, 3, 4)
+    torch.testing.assert_close(rescaled, expected)
+
+
+@pytest.mark.parametrize(
+    "loss,expected_output_size",
+    [
+        (RMSE() + MAE(), 1),
+        (SMAPE() + 0.4 * MAE(), 1),
+        (MASE() + 0.5 * MAE(), 1),
+        (0.5 * QuantileLoss(quantiles=[0.1, 0.5, 0.9]), 3),
+        (0.5 * NormalDistributionLoss(), 2),
+    ],
+)
+def test_composite_metric_in_model_training_and_prediction(
+    sample_dataset, loss, expected_output_size
+):
+    import lightning.pytorch as pl
+
+    model = TemporalFusionTransformer.from_dataset(
+        sample_dataset,
+        hidden_size=8,
+        attention_head_size=1,
+        hidden_continuous_size=4,
+        loss=loss,
+        logging_metrics=[RMSE() + MAE(), MASE() + MAE()],
+    )
+    assert model.hparams.output_size == expected_output_size
+
+    dataloader = sample_dataset.to_dataloader(train=True, batch_size=4, num_workers=0)
+    trainer = pl.Trainer(
+        max_epochs=1,
+        accelerator="cpu",
+        enable_checkpointing=False,
+        logger=False,
+        enable_progress_bar=False,
+    )
+    trainer.fit(model, train_dataloaders=dataloader, val_dataloaders=dataloader)
+
+    preds = model.predict(
+        dataloader,
+        mode="prediction",
+        trainer_kwargs=dict(accelerator="cpu", logger=False, enable_progress_bar=False),
+    )
+    quants = model.predict(
+        dataloader,
+        mode="quantiles",
+        trainer_kwargs=dict(accelerator="cpu", logger=False, enable_progress_bar=False),
+    )
+
+    assert torch.isfinite(preds).all()
+    assert torch.isfinite(quants).all()
+    assert preds.ndim == 2
+    assert quants.ndim == 3
+    if loss.quantiles is not None:
+        assert quants.size(-1) == len(loss.quantiles)
+
+
+@pytest.mark.skipif(
+    not _check_soft_dependencies("matplotlib", severity="none"),
+    reason="matplotlib is not installed",
+)
+def test_composite_metric_plot_prediction_loss_title(sample_dataset):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    model = TemporalFusionTransformer.from_dataset(
+        sample_dataset,
+        hidden_size=8,
+        attention_head_size=1,
+        hidden_continuous_size=4,
+        loss=RMSE() + MAE(),
+    )
+    dataloader = sample_dataset.to_dataloader(train=False, batch_size=4, num_workers=0)
+    raw = model.predict(
+        dataloader,
+        mode="raw",
+        return_x=True,
+        trainer_kwargs=dict(accelerator="cpu", logger=False, enable_progress_bar=False),
+    )
+
+    fig = model.plot_prediction(raw.x, raw.output, idx=0, add_loss_to_title=True)
+    title = fig.axes[0].get_title()
+    plt.close(fig)
+    assert title.startswith("Loss ")
+    float(title.removeprefix("Loss "))
+
+    fig_custom = model.plot_prediction(
+        raw.x, raw.output, idx=0, add_loss_to_title=MASE() + MAE()
+    )
+    title_custom = fig_custom.axes[0].get_title()
+    plt.close(fig_custom)
+    assert title_custom.startswith("Loss ")
+    float(title_custom.removeprefix("Loss "))
