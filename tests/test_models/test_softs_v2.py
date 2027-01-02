@@ -215,7 +215,7 @@ def test_softs_transform_output_broadcast_and_additive_center():
     )
     assert torch.allclose(out_bt, expected)
 
-    # 3. Scalar per-target list scales [(T,), (T,)] on (B, P, T)
+    # 3. Scalar per-target list scales [(1,), (1,)] on (B, P, T)
     out_scalar_list = model.transform_output(
         torch.tensor([[[1.0, 2.0], [3.0, 4.0]]]),
         [torch.tensor([10.0]), torch.tensor([100.0])],
@@ -223,3 +223,22 @@ def test_softs_transform_output_broadcast_and_additive_center():
     assert torch.allclose(
         out_scalar_list, torch.tensor([[[10.0, 200.0], [30.0, 400.0]]])
     )
+
+    # 4. Univariate (B,) scale when B == Q must scale batch axis, not quantiles
+    y_bq = torch.ones(3, 2, 1, 3)
+    out_bq = model.transform_output(y_bq, torch.tensor([10.0, 20.0, 30.0]))
+    for b_idx, val in enumerate((10.0, 20.0, 30.0)):
+        assert torch.allclose(out_bq[b_idx], torch.full((2, 1, 3), val))
+
+    # 5. List predictions when B == P must scale batch axis, not prediction length
+    y_list_bp = [torch.ones(3, 3), torch.ones(3, 3)]
+    out_bp = model.transform_output(y_list_bp, torch.tensor([10.0, 20.0, 30.0]))
+    for b_idx, val in enumerate((10.0, 20.0, 30.0)):
+        assert torch.allclose(out_bp[0][b_idx], torch.full((3,), val))
+        assert torch.allclose(out_bp[1][b_idx], torch.full((3,), val))
+
+    # 6. 0D per-target list scales when T == Q must scale target axis, not quantiles
+    y_tq = torch.ones(1, 3, 2, 2)
+    out_tq = model.transform_output(y_tq, [torch.tensor(10.0), torch.tensor(20.0)])
+    assert torch.allclose(out_tq[:, :, 0, :], torch.full((1, 3, 2), 10.0))
+    assert torch.allclose(out_tq[:, :, 1, :], torch.full((1, 3, 2), 20.0))

@@ -263,16 +263,30 @@ class SOFTS(BaseModel):
                 ]
             if all(s.dim() == 0 for s in scales):
                 scale = torch.stack(scales, dim=-1)
-                return y_hat * scale
+                return y_hat * self._align_param(scale, y_hat, per_target=True)
+            if (
+                y_hat.dim() >= 3
+                and len(scales) == y_hat.shape[2]
+                and all(s.dim() == 1 and s.shape[0] == 1 for s in scales)
+            ):
+                scale = torch.stack([s.squeeze(0) for s in scales], dim=-1)
+                return y_hat * self._align_param(scale, y_hat, per_target=True)
+            if (
+                y_hat.dim() >= 3
+                and len(scales) == y_hat.shape[2]
+                and all(s.dim() == 1 and s.shape[0] == y_hat.shape[0] for s in scales)
+            ):
+                stacked = torch.stack(scales, dim=-1)
+                return y_hat * self._align_param(stacked, y_hat, per_target=True)
             if len(scales) == y_hat.shape[0]:
                 stacked = torch.stack(
                     [s if s.dim() > 0 else s.unsqueeze(0) for s in scales], dim=-1
                 )
                 if stacked.dim() == 2 and y_hat.dim() >= 3:
-                    return y_hat * self._align_param(stacked, y_hat)
+                    return y_hat * self._align_param(stacked, y_hat, per_target=True)
                 return y_hat * stacked
             scale = torch.stack(scales, dim=-1)
-            return y_hat * self._align_param(scale, y_hat)
+            return y_hat * self._align_param(scale, y_hat, per_target=True)
 
         raise TypeError(
             f"Unsupported target_scale type: {type(target_scale).__name__}."
@@ -319,37 +333,41 @@ class SOFTS(BaseModel):
             scale = torch.stack([s.to(device=self.device) for s in scale], dim=-1)
         else:
             scale = scale.to(device=self.device)
-        scale_aligned = self._align_param(scale, y_hat)
+        scale_aligned = self._align_param(scale, y_hat, per_target=False)
         out = y_hat * scale_aligned
         if center is not None:
             if isinstance(center, (list, tuple)):
                 center = torch.stack([c.to(device=self.device) for c in center], dim=-1)
             else:
                 center = center.to(device=self.device)
-            center_aligned = self._align_param(center, y_hat)
+            center_aligned = self._align_param(center, y_hat, per_target=False)
             out = out + center_aligned
         return out
 
     @staticmethod
-    def _align_param(param: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        """Align a per-target scale/center tensor to ``target`` shape."""
+    def _align_param(
+        param: torch.Tensor, target: torch.Tensor, *, per_target: bool = False
+    ) -> torch.Tensor:
+        """Align a scale/center tensor to ``target`` shape by semantic axis."""
         if param.dim() == 0:
             return param
-        if (
-            param.dim() == 2
-            and target.dim() >= 3
-            and param.shape == (target.shape[0], target.shape[2])
-        ):
-            p = param
-            while p.dim() < target.dim() - 1:
-                p = p.unsqueeze(-1)
-            return p.unsqueeze(1)
-        if (
-            param.dim() == 1
-            and target.dim() >= 2
-            and param.shape[0] == target.shape[-1]
-        ):
-            return param.view(*([1] * (target.dim() - 1)), param.shape[0])
+        if param.dim() == 2 and target.dim() >= 3:
+            if param.shape == (target.shape[0], target.shape[2]):
+                p = param
+                while p.dim() < target.dim() - 1:
+                    p = p.unsqueeze(-1)
+                return p.unsqueeze(1)
+        if param.dim() == 1 and target.dim() >= 2:
+            if (
+                per_target
+                and target.dim() in (3, 4)
+                and param.shape[0] == target.shape[2]
+            ):
+                return param.view(1, 1, -1, *([1] * (target.dim() - 3)))
+            if not per_target and param.shape[0] == target.shape[0]:
+                return param.view(-1, *([1] * (target.dim() - 1)))
+            if target.dim() in (3, 4) and param.shape[0] == target.shape[2]:
+                return param.view(1, 1, -1, *([1] * (target.dim() - 3)))
         while param.dim() < target.dim():
             param = param.unsqueeze(-1)
         return param
