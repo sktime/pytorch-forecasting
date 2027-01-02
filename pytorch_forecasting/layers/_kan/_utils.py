@@ -45,23 +45,48 @@ def b_batch(x, grid, k=0):
     torch.Size([100, 2, 7])
     """
 
-    x = x.unsqueeze(dim=2)
-    grid = grid.unsqueeze(dim=0)
+    x_u = x.unsqueeze(dim=2)
+    g_u = grid.unsqueeze(dim=0)
+    out_dtype = torch.promote_types(x_u.dtype, g_u.dtype)
+    work_dtype = (
+        torch.float32 if out_dtype in (torch.float16, torch.bfloat16) else out_dtype
+    )
+    x_w = x_u.to(work_dtype)
+    g_w = g_u.to(work_dtype)
 
+    val = ((x_w >= g_w[:, :, :-1]) & (x_w < g_w[:, :, 1:])).to(work_dtype)
     if k == 0:
-        value = (x >= grid[:, :, :-1]) * (x < grid[:, :, 1:])
-    else:
-        B_km1 = b_batch(x[:, :, 0], grid=grid[0], k=k - 1)
+        return val.to(out_dtype)
 
-        value = (x - grid[:, :, : -(k + 1)]) / (
-            grid[:, :, k:-1] - grid[:, :, : -(k + 1)]
-        ) * B_km1[:, :, :-1] + (grid[:, :, k + 1 :] - x) / (
-            grid[:, :, k + 1 :] - grid[:, :, 1:(-k)]
-        ) * B_km1[:, :, 1:]
+    n_pts = grid.size(1)
+    no_grad = not torch.is_grad_enabled()
+    min_abs = torch.finfo(work_dtype).tiny * 2.0
+    for p in range(1, k + 1):
+        g_l = g_w[:, :, : n_pts - 1 - p]
+        g_r = g_w[:, :, p + 1 :]
+        d_l = g_w[:, :, p : n_pts - 1] - g_l
+        d_r = g_r - g_w[:, :, 1 : n_pts - p]
 
-    # in case grid is degenerate
-    value = torch.nan_to_num(value)
-    return value
+        # Safe reciprocals on small (1, in_dim, n_pts) tensors avoid NaNs/overflows
+        # and eliminate full-size (batch, in_dim, n_pts) nan_to_num copies.
+        nz_l = d_l.abs() > min_abs
+        inv_l = torch.where(nz_l, torch.where(nz_l, d_l, 1.0).reciprocal(), 0.0)
+        nz_r = d_r.abs() > min_abs
+        inv_r = torch.where(nz_r, torch.where(nz_r, d_r, 1.0).reciprocal(), 0.0)
+
+        if no_grad:
+            v_l = val[:, :, :-1] * (x_w - g_l)
+            v_l.mul_(inv_l)
+            v_r = val[:, :, 1:] * (g_r - x_w)
+            v_r.mul_(inv_r)
+            v_l.add_(v_r)
+            val = v_l
+        else:
+            val = (x_w - g_l) * inv_l * val[:, :, :-1] + (g_r - x_w) * inv_r * val[
+                :, :, 1:
+            ]
+
+    return val.to(out_dtype) if work_dtype != out_dtype else val
 
 
 def coef2curve(x_eval, grid, coef, k):
@@ -88,7 +113,10 @@ def coef2curve(x_eval, grid, coef, k):
     """
 
     b_splines = b_batch(x_eval, grid, k=k)
-    y_eval = torch.einsum("ijk,jlk->ijl", b_splines, coef.to(b_splines))
+    coef_t = coef.to(b_splines)
+    y_eval = torch.bmm(b_splines.transpose(0, 1), coef_t.transpose(1, 2)).transpose(
+        0, 1
+    )
 
     return y_eval
 
@@ -115,18 +143,35 @@ def curve2coef(x_eval, y_eval, grid, k):
     coef : torch.Tensor
         3D tensor of shape (in_dim, out_dim, G + k).
     """
-    batch = x_eval.shape[0]
-    in_dim = x_eval.shape[1]
-    out_dim = y_eval.shape[2]
-    n_coef = grid.shape[1] - k - 1
-    mat = b_batch(x_eval, grid, k)
-    mat = mat.permute(1, 0, 2)[:, None, :, :].expand(in_dim, out_dim, batch, n_coef)
-    y_eval = y_eval.permute(1, 2, 0).unsqueeze(dim=3)
-    try:
-        coef = torch.linalg.lstsq(mat, y_eval).solution[:, :, :, 0]
-    except Exception as e:
-        print(f"lstsq failed with error: {e}")
+    mat = b_batch(x_eval, grid, k).transpose(0, 1)  # (in_dim, batch, n_coef)
+    rhs = y_eval.permute(1, 0, 2).to(mat)  # (in_dim, batch, out_dim)
 
+    # Factor A^T A once per input dimension instead of expanding across out_dim
+    # (reduces factorizations from in_dim * out_dim to in_dim), with condition
+    # and backward-residual certification falling back to lstsq on rank-deficient
+    # or underdetermined slices.
+    if (
+        mat.dtype in (torch.float32, torch.float64)
+        and mat.size(1) >= mat.size(2)
+        and mat.size(2) > 0
+    ):
+        at = mat.transpose(-1, -2)
+        ata = torch.bmm(at, mat)
+        atb = torch.bmm(at, rhs)
+        chol, info = torch.linalg.cholesky_ex(ata)
+        tol = 1e-6 if mat.dtype == torch.float32 else 1e-12
+        res_tol = 1e-4 if mat.dtype == torch.float32 else 1e-10
+        if bool((info == 0).all()):
+            ata_diag = ata.diagonal(dim1=-2, dim2=-1)
+            chol_diag = chol.diagonal(dim1=-2, dim2=-1)
+            if bool(((ata_diag > 0) & (chol_diag.pow(2) > tol * ata_diag)).all()):
+                coef_chol = torch.cholesky_solve(atb, chol)
+                resid = (torch.bmm(mat, coef_chol) - rhs).abs().amax(dim=(-2, -1))
+                rhs_scale = rhs.abs().amax(dim=(-2, -1)).clamp_min(1.0)
+                if bool((resid <= res_tol * rhs_scale).all()):
+                    return coef_chol.transpose(1, 2)
+
+    coef = torch.linalg.lstsq(mat, rhs).solution.transpose(1, 2)
     return coef
 
 
@@ -146,13 +191,14 @@ def extend_grid(grid, k_extend=0):
     grid : torch.Tensor
         Extended grid of shape (in_dim, grid_points + 2 * k_extend).
     """
+    if k_extend <= 0:
+        return grid
+
     h = (grid[:, [-1]] - grid[:, [0]]) / (grid.shape[1] - 1)
-
-    for i in range(k_extend):
-        grid = torch.cat([grid[:, [0]] - h, grid], dim=1)
-        grid = torch.cat([grid, grid[:, [-1]] + h], dim=1)
-
-    return grid
+    steps = torch.arange(k_extend, 0, -1, device=grid.device, dtype=grid.dtype)[None, :]
+    left = grid[:, [0]] - h * steps
+    right = grid[:, [-1]] + h * steps.flip(1)
+    return torch.cat([left, grid, right], dim=1)
 
 
 def sparse_mask(in_dim, out_dim):
