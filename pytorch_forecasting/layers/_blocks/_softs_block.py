@@ -48,15 +48,11 @@ class STADModule(nn.Module):
             Same shape as input, enriched with cross-channel context.
         """
 
-        B, C, L, D = x.shape
-
-        w = self.gen_weight(x).mean(dim=2)
-        w = torch.softmax(w, dim=1)
-
         x_pooled = x.mean(dim=2)
-        core_node = torch.einsum("bcd,bce->bed", x_pooled, w)
-        core_node = self.channel_mixing(core_node)
-        dispatch_out = torch.einsum("bed,bce->bcd", core_node, w)
+        w = torch.softmax(self.gen_weight(x_pooled), dim=1)
 
-        dispatch_out = dispatch_out.unsqueeze(2).repeat(1, 1, L, 1)
-        return x + dispatch_out
+        core_node = torch.bmm(w.transpose(1, 2), x_pooled)
+        core_node = self.channel_mixing(core_node)
+        dispatch_out = torch.bmm(w, core_node)
+
+        return x + dispatch_out.unsqueeze(2)
