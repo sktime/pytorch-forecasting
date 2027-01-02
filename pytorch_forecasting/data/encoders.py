@@ -970,8 +970,9 @@ class GroupNormalizer(TorchNormalizer):
         Parameters
         ----------
         method: str, optional, default="standard"
-            method to rescale series. Either "standard" (standard scaling) or "robust"
-            (scale using quantiles 0.25-0.75). Defaults to "standard".
+            method to rescale series. Either "identity" (no scaling), "standard"
+            (standard scaling) or "robust" (scale using quantiles 0.25-0.75).
+            Defaults to "standard".
         method_kwargs: Dict[str, Any], optional, default=None
             Dictionary of method specific arguments as listed below
 
@@ -1056,7 +1057,9 @@ class GroupNormalizer(TorchNormalizer):
                     "center": quantiles[1],
                     "scale": (quantiles[2] - quantiles[0]) / 2.0 + eps,
                 }  # center and scale
-            if not self.center:
+            if self.method == "identity":
+                self.norm_ = {"center": 0.0, "scale": 1.0}
+            elif not self.center:
                 self.norm_["scale"] = self.norm_["center"] + eps
                 self.norm_["center"] = 0.0
 
@@ -1095,7 +1098,12 @@ class GroupNormalizer(TorchNormalizer):
                     for g in self._groups
                 }
             # calculate missing
-            if not self.center:  # swap center and scale
+            if self.method == "identity":
+                self.norm_ = {
+                    g: norm.assign(center=0.0, scale=1.0)
+                    for g, norm in self.norm_.items()
+                }
+            elif not self.center:  # swap center and scale
 
                 def swap_parameters(norm):
                     norm["scale"] = norm["center"] + eps
@@ -1147,7 +1155,9 @@ class GroupNormalizer(TorchNormalizer):
                         + eps,
                     )[["center", "scale"]]
                 )
-            if not self.center:  # swap center and scale
+            if self.method == "identity":
+                self.norm_ = self.norm_.assign(center=0.0, scale=1.0)
+            elif not self.center:  # swap center and scale
                 self.norm_["scale"] = self.norm_["center"] + eps
                 self.norm_["center"] = 0.0
             self.missing_ = self.norm_.median().to_dict()

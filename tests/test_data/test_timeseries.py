@@ -770,3 +770,30 @@ def test_pytorch_unwriteable_data():
         for warning in w:
             if to_catch in str(warning.message):
                 assert False, "Non-writable NumPy array passed to torch.as_tensor"
+
+
+def test_encoder_normalizer_identity_target_scales():
+    """Target scales of an unscaled target are constant, so they standardize to 0."""
+    data = pd.DataFrame(
+        dict(
+            time_idx=list(range(12)) * 2,
+            group=["a"] * 12 + ["b"] * 12,
+            target=np.arange(24.0) * 10 + 100,
+        )
+    )
+    dataset = TimeSeriesDataSet(
+        data,
+        time_idx="time_idx",
+        target="target",
+        group_ids=["group"],
+        max_encoder_length=4,
+        max_prediction_length=2,
+        time_varying_unknown_reals=["target"],
+        target_normalizer=EncoderNormalizer(method="identity"),
+        add_target_scales=True,
+    )
+    x, _ = dataset[0]
+    reals = dict(zip(dataset.reals, x["x_cont"].T.tolist()))
+    assert set(reals["target_center"]) == {0.0}
+    assert set(reals["target_scale"]) == {0.0}
+    assert reals["target"][:4] == [100.0, 110.0, 120.0, 130.0]
