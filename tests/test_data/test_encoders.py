@@ -154,10 +154,22 @@ def test_GroupNormalizer(kwargs, groups):
         ).all(), "Inverse transform should reverse transform"
 
 
-def test_GroupNormalizer_rejects_unsupported_method():
-    """``identity`` was accepted, but values were scaled with the robust method."""
-    with pytest.raises(ValueError, match="TorchNormalizer"):
-        GroupNormalizer(method="identity")
+@pytest.mark.parametrize("center", [True, False])
+@pytest.mark.parametrize(
+    "groups, scale_by_group", [([], False), (["a"], False), (["a"], True)]
+)
+def test_GroupNormalizer_identity(groups, scale_by_group, center):
+    """``method="identity"`` leaves values unscaled, also for unknown groups."""
+    data = pd.DataFrame(dict(a=[1, 1, 2, 2, 3], b=[1.0, 2.0, 40.0, 70.0, 500.0]))
+    normalizer = GroupNormalizer(
+        method="identity", groups=groups, scale_by_group=scale_by_group, center=center
+    )
+    encoded = normalizer.fit_transform(data["b"], data)
+
+    np.testing.assert_array_equal(encoded, data["b"])
+    for group in [1, 99]:
+        params = normalizer.get_parameters([group] if groups else [])
+        np.testing.assert_array_equal(params, [0.0, 1.0])
 
 
 @pytest.mark.parametrize("scale_by_group", [False, True])
