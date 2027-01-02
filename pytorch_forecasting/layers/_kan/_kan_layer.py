@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 
 from pytorch_forecasting.layers._kan._utils import (
+    b_batch,
     coef2curve,
     curve2coef,
     extend_grid,
@@ -172,14 +173,26 @@ class KANLayer(nn.Module):
         """
 
         base = self.base_fun(x)  # (batch, in_dim)
-        y = coef2curve(x_eval=x, grid=self.grid, coef=self.coef, k=self.k)
-        y = (
-            self.scale_base[None, :, :] * base[:, :, None]
-            + self.scale_sp[None, :, :] * y
+        b_splines = b_batch(x, self.grid, k=self.k)  # (batch, in_dim, G + k)
+        dtype = torch.promote_types(base.dtype, b_splines.dtype)
+
+        # Contract directly via two 2D GEMMs without materializing (B, in_dim, out_dim):
+        #   sum_j mask[j,l] * (scale_base[j,l] * base[b,j]
+        #                      + scale_sp[j,l] * sum_r B[b,j,r] * coef[j,l,r])
+        w_base = (self.scale_base * self.mask).to(dtype)
+        y = torch.mm(base.to(dtype), w_base)
+
+        scaled_sp = self.scale_sp * self.mask
+        w_sp = (
+            (self.coef * scaled_sp.unsqueeze(-1))
+            .transpose(1, 2)
+            .reshape(-1, self.out_dim)
+            .to(dtype)
         )
-        y = self.mask[None, :, :] * y
-        y = torch.sum(y, dim=1)
-        return y
+        b_splines_2d = b_splines.to(dtype).flatten(1)
+        if y.dtype != dtype:
+            y = y.to(dtype)
+        return torch.addmm(y, b_splines_2d, w_sp)
 
     def update_grid_from_samples(self, x):
         """
