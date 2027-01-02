@@ -639,8 +639,11 @@ def test_composite_metric_immutability():
 def test_composite_metric_inherits_metric_and_rescale_parameters():
     point_composite = RMSE() + MAE()
     assert isinstance(point_composite, Metric)
-    assert point_composite.name == "CompositeMetric"
+    assert point_composite.name == "RMSE + MAE"
     assert point_composite.quantiles is None
+    assert (MASE() + 0.5 * MAE()).name == "MASE + 0.5 * MAE"
+    assert CompositeMetric().name == "CompositeMetric"
+    assert CompositeMetric([RMSE(), MAE()], name="custom_loss").name == "custom_loss"
 
     quantile_composite = 0.5 * QuantileLoss(quantiles=[0.1, 0.5, 0.9])
     assert isinstance(quantile_composite, Metric)
@@ -672,6 +675,7 @@ def test_composite_metric_inherits_metric_and_rescale_parameters():
     )
 
     # Distribution loss delegates rescale_parameters to the underlying metric
+    # and initializes encoder-dependent state on all distribution components
     dist_loss = NormalDistributionLoss()
     dist_composite = 0.5 * dist_loss
     dist_params = torch.randn(2, 3, 2)
@@ -683,6 +687,22 @@ def test_composite_metric_inherits_metric_and_rescale_parameters():
     )
     assert rescaled.shape == (2, 3, 4)
     torch.testing.assert_close(rescaled, expected)
+
+    multi_dist = NormalDistributionLoss() + 0.5 * NormalDistributionLoss()
+    rescaled_multi = multi_dist.rescale_parameters(
+        dist_params, target_scale=target_scale, encoder=normalizer
+    )
+    y_target = torch.randn(2, 3)
+    loss_multi = multi_dist(rescaled_multi, y_target)
+    assert torch.isfinite(loss_multi)
+
+    nested_dist = CompositeMetric(
+        [NormalDistributionLoss(), CompositeMetric([NormalDistributionLoss()])]
+    )
+    rescaled_nested = nested_dist.rescale_parameters(
+        dist_params, target_scale=target_scale, encoder=normalizer
+    )
+    assert torch.isfinite(nested_dist(rescaled_nested, y_target))
 
 
 @pytest.mark.parametrize(
@@ -719,6 +739,8 @@ def test_composite_metric_in_model_training_and_prediction(
         enable_progress_bar=False,
     )
     trainer.fit(model, train_dataloaders=dataloader, val_dataloaders=dataloader)
+    assert "val_RMSE + MAE" in trainer.callback_metrics
+    assert "val_MASE + MAE" in trainer.callback_metrics
 
     preds = model.predict(
         dataloader,
@@ -770,10 +792,21 @@ def test_composite_metric_plot_prediction_loss_title(sample_dataset):
     assert title.startswith("Loss ")
     float(title.removeprefix("Loss "))
 
+    mase_mae = MASE() + MAE()
     fig_custom = model.plot_prediction(
-        raw.x, raw.output, idx=0, add_loss_to_title=MASE() + MAE()
+        raw.x, raw.output, idx=0, add_loss_to_title=mase_mae
     )
     title_custom = fig_custom.axes[0].get_title()
     plt.close(fig_custom)
     assert title_custom.startswith("Loss ")
-    float(title_custom.removeprefix("Loss "))
+    logged_custom = float(title_custom.removeprefix("Loss "))
+
+    enc_len = int(raw.x["encoder_lengths"][0])
+    dec_len = int(raw.x["decoder_lengths"][0])
+    y_enc = raw.x["encoder_target"][0, :enc_len]
+    y_dec = raw.x["decoder_target"][0, :dec_len]
+    y_raw = raw.output["prediction"][0, :dec_len]
+    expected_custom = float(
+        (MASE() + MAE())(y_raw[None], (y_dec[None], None), encoder_target=y_enc[None])
+    )
+    assert logged_custom == pytest.approx(expected_custom, rel=1e-5)

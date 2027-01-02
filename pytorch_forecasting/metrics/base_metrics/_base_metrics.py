@@ -583,6 +583,13 @@ class CompositeMetric(Metric):
 
         if "quantiles" not in kwargs and metrics:
             kwargs["quantiles"] = getattr(metrics[0], "quantiles", None)
+        if "name" not in kwargs and self._metrics:
+            kwargs["name"] = " + ".join(
+                f"{w:.3g} * {getattr(m, 'name', m.__class__.__name__)}"
+                if w != 1.0
+                else getattr(m, "name", m.__class__.__name__)
+                for w, m in zip(self._weights, self._metrics)
+            )
         super().__init__(**kwargs)
 
     def __repr__(self):
@@ -693,9 +700,16 @@ class CompositeMetric(Metric):
             torch.Tensor: parameters in real/not normalized space
         """  # noqa: E501
         if self._metrics and hasattr(self._metrics[0], "rescale_parameters"):
-            return self._metrics[0].rescale_parameters(
+            rescaled = self._metrics[0].rescale_parameters(
                 parameters, target_scale=target_scale, encoder=encoder
             )
+            with torch.no_grad():
+                for metric in self._metrics[1:]:
+                    if isinstance(metric, DistributionLoss | CompositeMetric):
+                        metric.rescale_parameters(
+                            parameters, target_scale=target_scale, encoder=encoder
+                        )
+            return rescaled
         return super().rescale_parameters(
             parameters, target_scale=target_scale, encoder=encoder
         )

@@ -1309,7 +1309,7 @@ class BaseModel(InitialParameterRepresenterMixIn, LightningModule, TupleOutputMi
                     loss_value = loss(
                         y_raw[None],
                         (y[-n_pred:][None], None),
-                        encoder_target=y[:n_pred][None],
+                        encoder_target=y[:-n_pred][None],
                     )
                 elif isinstance(loss, Metric):
                     try:
