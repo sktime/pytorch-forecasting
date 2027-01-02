@@ -148,6 +148,103 @@ class DLinear(TslibBaseModel):
             self.linear_seasonal = nn.Linear(self.context_length, output_dim)
             self.linear_trend = nn.Linear(self.context_length, output_dim)
 
+    @staticmethod
+    def _try_extract_contiguous_slice(
+        target_indices: torch.Tensor | list[int] | None, total_channels: int
+    ) -> slice | None:
+        """Convert a contiguous index tensor/list into a zero-copy Python slice."""
+        if target_indices is None:
+            return None
+        if isinstance(target_indices, torch.Tensor):
+            if target_indices.device.type != "cpu":
+                return None
+            n = int(target_indices.numel())
+            if n == 0:
+                return None
+            if n == 1:
+                idx = int(target_indices.item())
+                return slice(idx, idx + 1)
+            # Avoid device sync if possible; check monotonic contiguous range.
+            first = int(target_indices[0].item())
+            last = int(target_indices[-1].item())
+            if last - first + 1 == n:
+                expected = torch.arange(
+                    first, last + 1, dtype=target_indices.dtype, device="cpu"
+                )
+                if torch.equal(target_indices.detach().cpu(), expected):
+                    return slice(first, last + 1)
+        elif isinstance(target_indices, list) and target_indices:
+            first = target_indices[0]
+            last = target_indices[-1]
+            if target_indices == list(range(first, last + 1)):
+                return slice(first, last + 1)
+        return None
+
+    @staticmethod
+    def _can_use_batched_linear(layers: nn.ModuleList) -> bool:
+        if not layers:
+            return False
+        first = layers[0]
+        if type(first) is not nn.Linear:
+            return False
+        has_bias = first.bias is not None
+        if (
+            first._forward_hooks
+            or first._forward_pre_hooks
+            or nn.modules.module._global_forward_hooks
+            or nn.modules.module._global_forward_pre_hooks
+        ):
+            return False
+        in_f = first.in_features
+        out_f = first.out_features
+        for layer in layers:
+            if (
+                type(layer) is not nn.Linear
+                or layer.in_features != in_f
+                or layer.out_features != out_f
+                or (layer.bias is not None) != has_bias
+                or layer._forward_hooks
+                or layer._forward_pre_hooks
+            ):
+                return False
+        return True
+
+    def _apply_channel_layers(
+        self,
+        x: torch.Tensor,
+        layers: nn.ModuleList,
+        channel_indices: list[int] | None = None,
+    ) -> torch.Tensor:
+        selected = (
+            [layers[idx] for idx in channel_indices]
+            if channel_indices is not None
+            else [layers[i] for i in range(x.size(1))]
+        )
+        if len(selected) == 1:
+            return selected[0](x[:, 0, :]).unsqueeze(1)
+
+        # Batched GEMM eliminates per-channel slice writes and sequential autograd.
+        if torch.is_grad_enabled() and self._can_use_batched_linear(selected):
+            weight = torch.stack([layer.weight for layer in selected], dim=0)
+            out = torch.bmm(x.transpose(0, 1), weight.transpose(1, 2)).transpose(0, 1)
+            if selected[0].bias is not None:
+                bias = torch.stack([layer.bias for layer in selected], dim=0)
+                out = out + bias
+            return out
+
+        if not torch.is_grad_enabled() and self._can_use_batched_linear(selected):
+            return torch.stack(
+                [
+                    F.linear(x[:, i, :], layer.weight, layer.bias)
+                    for i, layer in enumerate(selected)
+                ],
+                dim=1,
+            )
+
+        return torch.stack(
+            [layer(x[:, i, :]) for i, layer in enumerate(selected)], dim=1
+        )
+
     def _encoder(self, x: torch.Tensor, target_indices: torch.Tensor) -> torch.Tensor:
         """
         Encoder the input time series through decompoosition and linear layers.
@@ -169,18 +266,67 @@ class DLinear(TslibBaseModel):
         seasonal_init = seasonal_init.permute(0, 2, 1)
         trend_init = trend_init.permute(0, 2, 1)
 
+        if target_indices is not None:
+            # All channels are decomposed independently and projected either with
+            # shared weights (individual=False) or independent per-channel weights
+            # (individual=True), so selecting target channels before projection is
+            # exact and avoids computing unused output channels.
+            target_slice = self._try_extract_contiguous_slice(target_indices, x.size(2))
+            if target_slice is not None:
+                seasonal_init = seasonal_init[:, target_slice, :]
+                trend_init = trend_init[:, target_slice, :]
+                selected_channel_indices = (
+                    list(range(target_slice.start, target_slice.stop))
+                    if self.individual
+                    else None
+                )
+            else:
+                seasonal_init = seasonal_init[:, target_indices, :]
+                trend_init = trend_init[:, target_indices, :]
+                selected_channel_indices = (
+                    [int(i) for i in target_indices.tolist()]
+                    if self.individual and isinstance(target_indices, torch.Tensor)
+                    else (
+                        list(target_indices)
+                        if self.individual and isinstance(target_indices, list)
+                        else None
+                    )
+                )
+        else:
+            selected_channel_indices = None
+
         if self.individual:
-            seasonal_output, trend_output = self._process_individual_features(
-                seasonal_init, trend_init
-            )  # noqa: E501
+            seasonal_output = self._apply_channel_layers(
+                seasonal_init, self.linear_seasonal, selected_channel_indices
+            )
+            trend_output = self._apply_channel_layers(
+                trend_init, self.linear_trend, selected_channel_indices
+            )
         else:
             seasonal_output = self.linear_seasonal(seasonal_init)
             trend_output = self.linear_trend(trend_init)
 
         output = seasonal_output + trend_output
 
-        if target_indices is not None:
-            output = output[:, target_indices, :]
+        # Keep skipped per-channel layers attached to autograd during training so
+        # DDP with find_unused_parameters=False reduces all parameter buckets.
+        if (
+            self.individual
+            and selected_channel_indices is not None
+            and len(selected_channel_indices) < len(self.linear_seasonal)
+            and torch.is_grad_enabled()
+        ):
+            selected_set = set(selected_channel_indices)
+            unused_terms = []
+            for idx in range(len(self.linear_seasonal)):
+                if idx not in selected_set:
+                    for mod_list in (self.linear_seasonal, self.linear_trend):
+                        for param in mod_list[idx].parameters():
+                            if param.requires_grad and param.numel() > 0:
+                                unused_terms.append(param.reshape(-1)[0] * 0.0)
+            if unused_terms:
+                zero_anchor = torch.stack(unused_terms).sum().to(output.dtype)
+                output = output + zero_anchor
 
         output = self._reshape_output(output)
 
@@ -201,31 +347,10 @@ class DLinear(TslibBaseModel):
         -------
             tuple: (seasonal_output, trend_output)
         """
-        # Determine output dimension
-        if self.n_quantiles is not None:
-            output_dim = self.prediction_length * self.n_quantiles
-        else:
-            output_dim = self.prediction_length
-
-        # Initialize output tensors
-        # same batch_size and n_features for both seasonal and trend
-        batch_size, n_features, _ = seasonal_init.shape
-        seasonal_output = torch.zeros(
-            (batch_size, n_features, output_dim),
-            dtype=seasonal_init.dtype,
-            device=seasonal_init.device,
+        seasonal_output = self._apply_channel_layers(
+            seasonal_init, self.linear_seasonal
         )
-        trend_output = torch.zeros(
-            (batch_size, n_features, output_dim),
-            dtype=trend_init.dtype,
-            device=trend_init.device,
-        )
-
-        # Apply individual linear layers
-        for i in range(self.enc_in):
-            seasonal_output[:, i, :] = self.linear_seasonal[i](seasonal_init[:, i, :])
-            trend_output[:, i, :] = self.linear_trend[i](trend_init[:, i, :])
-
+        trend_output = self._apply_channel_layers(trend_init, self.linear_trend)
         return seasonal_output, trend_output
 
     def _reshape_output(self, output: torch.Tensor) -> torch.Tensor:
@@ -298,7 +423,11 @@ class DLinear(TslibBaseModel):
         if not available_features:
             raise ValueError("No valid input features found in the input dictionary.")
 
-        input_data = torch.cat(available_features, dim=-1)
+        input_data = (
+            available_features[0]
+            if len(available_features) == 1
+            else torch.cat(available_features, dim=-1)
+        )
 
         target_indices = (
             torch.tensor(target_indices, dtype=torch.long, device=input_data.device)
