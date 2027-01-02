@@ -94,9 +94,9 @@ class mLSTMCell(nn.Module):
         """
 
         batch_size = x.size(0)
-        assert x.dim() == 2, (
-            f"Input should be 2D (batch_size, input_size), got {x.dim()}D"
-        )
+        assert (
+            x.dim() == 2
+        ), f"Input should be 2D (batch_size, input_size), got {x.dim()}D"
         assert h_prev.size() == (
             batch_size,
             self.hidden_size,
@@ -123,7 +123,10 @@ class mLSTMCell(nn.Module):
         f = self.sigmoid(self.ln_f(self.Wf(x)) if self.layer_norm else self.Wf(x))
         o = self.sigmoid(self.ln_o(self.Wo(x)) if self.layer_norm else self.Wo(x))
 
-        kv_sum = k.sum(dim=-1, keepdim=True) * v
+        acc_dtype = torch.promote_types(k.dtype, torch.float32)
+        kv_sum = (k.sum(dim=-1, keepdim=True, dtype=acc_dtype) * v.to(acc_dtype)).to(
+            torch.promote_types(v.dtype, c_prev.dtype)
+        )
 
         c = torch.addcmul(i * kv_sum, f, c_prev)
         n = torch.addcmul(i * k, f, n_prev)

@@ -43,59 +43,100 @@ def _parallel_chunk_scan(
         empty = f.new_empty((batch_size, 0, hidden_size))
         return empty, empty
 
+    c_dtype = torch.promote_types(torch.promote_types(u.dtype, f.dtype), c0.dtype)
+    n_dtype = torch.promote_types(torch.promote_types(w.dtype, f.dtype), n0.dtype)
+    u_c = u if u.dtype == c_dtype else u.to(c_dtype)
+    f_c = f if f.dtype == c_dtype else f.to(c_dtype)
+    c0_c = c0 if c0.dtype == c_dtype else c0.to(c_dtype)
+    w_n = w if w.dtype == n_dtype else w.to(n_dtype)
+    f_n = f if f.dtype == n_dtype else f.to(n_dtype)
+    n0_n = n0 if n0.dtype == n_dtype else n0.to(n_dtype)
+
     if seq_len <= chunk_size:
-        cs = torch.empty_like(u)
-        ns = torch.empty_like(w)
-        c_cur = c0.clone() if no_grad else c0
-        n_cur = n0.clone() if no_grad else n0
+        cs = torch.empty(
+            (batch_size, seq_len, hidden_size), dtype=c_dtype, device=u_c.device
+        )
+        ns = torch.empty(
+            (batch_size, seq_len, hidden_size), dtype=n_dtype, device=w_n.device
+        )
+        c_cur = c0_c.clone() if no_grad else c0_c
+        n_cur = n0_n.clone() if no_grad else n0_n
         for t in range(seq_len):
-            ft = f[:, t]
+            fc_t = f_c[:, t]
+            fn_t = fc_t if f_n is f_c else f_n[:, t]
             if no_grad:
-                c_cur.mul_(ft).add_(u[:, t])
-                n_cur.mul_(ft).add_(w[:, t])
+                c_cur.mul_(fc_t).add_(u_c[:, t])
+                n_cur.mul_(fn_t).add_(w_n[:, t])
             else:
-                c_cur = torch.addcmul(u[:, t], ft, c_cur)
-                n_cur = torch.addcmul(w[:, t], ft, n_cur)
+                c_cur = torch.addcmul(u_c[:, t], fc_t, c_cur)
+                n_cur = torch.addcmul(w_n[:, t], fn_t, n_cur)
             cs[:, t] = c_cur
             ns[:, t] = n_cur
         return cs, ns
 
     pad = (chunk_size - (seq_len % chunk_size)) % chunk_size
     if pad:
-        fp = F.pad(f, (0, 0, 0, pad, 0, 0), value=1.0)
-        up = F.pad(u, (0, 0, 0, pad, 0, 0), value=0.0)
-        wp = F.pad(w, (0, 0, 0, pad, 0, 0), value=0.0)
+        fp_c = F.pad(f_c, (0, 0, 0, pad, 0, 0), value=1.0)
+        fp_n = fp_c if f_n is f_c else F.pad(f_n, (0, 0, 0, pad, 0, 0), value=1.0)
+        up = F.pad(u_c, (0, 0, 0, pad, 0, 0), value=0.0)
+        wp = F.pad(w_n, (0, 0, 0, pad, 0, 0), value=0.0)
     else:
-        fp, up, wp = f, u, w
+        fp_c, fp_n, up, wp = f_c, f_n, u_c, w_n
 
-    num_chunks = fp.size(1) // chunk_size
-    fb = fp.view(batch_size, num_chunks, chunk_size, hidden_size)
+    num_chunks = fp_c.size(1) // chunk_size
+    fb_c = fp_c.view(batch_size, num_chunks, chunk_size, hidden_size)
+    fb_n = (
+        fb_c
+        if fp_n is fp_c
+        else fp_n.view(batch_size, num_chunks, chunk_size, hidden_size)
+    )
     ub = up.view(batch_size, num_chunks, chunk_size, hidden_size)
     wb = wp.view(batch_size, num_chunks, chunk_size, hidden_size)
 
     c_loc = torch.empty_like(ub)
     n_loc = torch.empty_like(wb)
-    c_cur = fb.new_zeros((batch_size, num_chunks, hidden_size))
-    n_cur = fb.new_zeros((batch_size, num_chunks, hidden_size))
-    c_cur[:, 0] = c0
-    n_cur[:, 0] = n0
+    c_cur = ub.new_zeros((batch_size, num_chunks, hidden_size))
+    n_cur = wb.new_zeros((batch_size, num_chunks, hidden_size))
+    c_cur[:, 0] = c0_c
+    n_cur[:, 0] = n0_n
     for j in range(chunk_size):
-        fj = fb[:, :, j]
+        fjc = fb_c[:, :, j]
+        fjn = fjc if fb_n is fb_c else fb_n[:, :, j]
         if no_grad:
-            c_cur.mul_(fj).add_(ub[:, :, j])
-            n_cur.mul_(fj).add_(wb[:, :, j])
+            c_cur.mul_(fjc).add_(ub[:, :, j])
+            n_cur.mul_(fjn).add_(wb[:, :, j])
         else:
-            c_cur = torch.addcmul(ub[:, :, j], fj, c_cur)
-            n_cur = torch.addcmul(wb[:, :, j], fj, n_cur)
+            c_cur = torch.addcmul(ub[:, :, j], fjc, c_cur)
+            n_cur = torch.addcmul(wb[:, :, j], fjn, n_cur)
         c_loc[:, :, j] = c_cur
         n_loc[:, :, j] = n_cur
 
-    p_in = torch.cumprod(fb[:, 1:], dim=2)
+    # Compute prefix products and inter-chunk scan in at least float32 to avoid
+    # float16/bfloat16 underflow in cumulative forget-gate products.
+    scan_c_dtype = torch.promote_types(c_dtype, torch.float32)
+    scan_n_dtype = torch.promote_types(n_dtype, torch.float32)
+    c_wide = scan_c_dtype != c_dtype
+    n_wide = scan_n_dtype != n_dtype
+
+    fb_scan = fb_c.to(scan_c_dtype) if c_wide else fb_c
+    fb_scan_n = fb_scan if fb_n is fb_c else (fb_n.to(scan_n_dtype) if n_wide else fb_n)
+    c_loc_scan = c_loc.to(scan_c_dtype) if c_wide else c_loc
+    n_loc_scan = n_loc.to(scan_n_dtype) if n_wide else n_loc
+
+    p_in = torch.cumprod(fb_scan[:, 1:], dim=2)
+    p_in_n = p_in if fb_scan_n is fb_scan else torch.cumprod(fb_scan_n[:, 1:], dim=2)
     a_blk = torch.cat(
-        [fb.new_ones((batch_size, 1, hidden_size)), p_in[:, :, -1]], dim=1
+        [fb_scan.new_ones((batch_size, 1, hidden_size)), p_in[:, :, -1]], dim=1
     )
-    c_blk = c_loc[:, :, -1]
-    n_blk = n_loc[:, :, -1]
+    a_blk_n = (
+        a_blk
+        if fb_scan_n is fb_scan
+        else torch.cat(
+            [fb_scan_n.new_ones((batch_size, 1, hidden_size)), p_in_n[:, :, -1]], dim=1
+        )
+    )
+    c_blk = c_loc_scan[:, :, -1]
+    n_blk = n_loc_scan[:, :, -1]
 
     stride = 1
     while stride < num_chunks:
@@ -103,26 +144,48 @@ def _parallel_chunk_scan(
         c_blk = torch.cat(
             [c_blk[:, :stride], c_blk[:, stride:] + a_cur * c_blk[:, :-stride]], dim=1
         )
+        a_cur_n = a_cur if a_blk_n is a_blk else a_blk_n[:, stride:]
         n_blk = torch.cat(
-            [n_blk[:, :stride], n_blk[:, stride:] + a_cur * n_blk[:, :-stride]], dim=1
+            [n_blk[:, :stride], n_blk[:, stride:] + a_cur_n * n_blk[:, :-stride]],
+            dim=1,
         )
         if stride * 2 < num_chunks:
             a_blk = torch.cat([a_blk[:, :stride], a_cur * a_blk[:, :-stride]], dim=1)
+            if a_blk_n is not a_blk:
+                a_blk_n = torch.cat(
+                    [a_blk_n[:, :stride], a_cur_n * a_blk_n[:, :-stride]], dim=1
+                )
         stride *= 2
 
-    if no_grad:
-        c_loc[:, 1:].addcmul_(p_in, c_blk[:, :-1].unsqueeze(2))
-        n_loc[:, 1:].addcmul_(p_in, n_blk[:, :-1].unsqueeze(2))
+    if no_grad and not c_wide:
+        c_loc_scan[:, 1:].addcmul_(p_in, c_blk[:, :-1].unsqueeze(2))
     else:
-        c_loc = torch.cat(
-            [c_loc[:, :1], c_loc[:, 1:] + p_in * c_blk[:, :-1].unsqueeze(2)], dim=1
+        c_loc_scan = torch.cat(
+            [c_loc_scan[:, :1], c_loc_scan[:, 1:] + p_in * c_blk[:, :-1].unsqueeze(2)],
+            dim=1,
         )
-        n_loc = torch.cat(
-            [n_loc[:, :1], n_loc[:, 1:] + p_in * n_blk[:, :-1].unsqueeze(2)], dim=1
+    if no_grad and not n_wide:
+        n_loc_scan[:, 1:].addcmul_(p_in_n, n_blk[:, :-1].unsqueeze(2))
+    else:
+        n_loc_scan = torch.cat(
+            [
+                n_loc_scan[:, :1],
+                n_loc_scan[:, 1:] + p_in_n * n_blk[:, :-1].unsqueeze(2),
+            ],
+            dim=1,
         )
 
-    cs = c_loc.reshape(batch_size, num_chunks * chunk_size, hidden_size)[:, :seq_len]
-    ns = n_loc.reshape(batch_size, num_chunks * chunk_size, hidden_size)[:, :seq_len]
+    if c_wide:
+        c_loc_scan = c_loc_scan.to(c_dtype)
+    if n_wide:
+        n_loc_scan = n_loc_scan.to(n_dtype)
+
+    cs = c_loc_scan.reshape(batch_size, num_chunks * chunk_size, hidden_size)[
+        :, :seq_len
+    ]
+    ns = n_loc_scan.reshape(batch_size, num_chunks * chunk_size, hidden_size)[
+        :, :seq_len
+    ]
     return cs, ns
 
 
@@ -254,8 +317,11 @@ class mLSTMLayer(nn.Module):
             o_act = torch.sigmoid(o_gate)
 
             # Eliminate O(B*H^2) outer product: sum_d (k_d * v_j) == (sum_d k_d) * v_j
-            k_sum = k.sum(dim=-1, keepdim=True)
-            u = (k_sum * v) * i_act
+            acc_dtype = torch.promote_types(k.dtype, torch.float32)
+            k_sum = k.sum(dim=-1, keepdim=True, dtype=acc_dtype)
+            u = ((k_sum * v.to(acc_dtype)) * i_act.to(acc_dtype)).to(
+                torch.promote_types(v.dtype, c[i].dtype)
+            )
             w = i_act * k
 
             cs, ns = _parallel_chunk_scan(f_act, u, w, c[i], n[i])
