@@ -184,26 +184,26 @@ def test_kan_layer_autocast_and_empty_batch_and_narrow_fp16_grid(autocast_dtype)
 
 
 def test_kan_curve2coef_clustered_grid_update_and_extreme_out_of_grid():
-    # Default KANLayer init (underdetermined) must match SVD lstsq reference
+    # Default KANLayer init (underdetermined) must match float64 SVD minimum-norm
+    torch.manual_seed(0)
+    noises = (torch.rand(6, 3, 2) - 1 / 2) * 0.5 / 5
     torch.manual_seed(0)
     layer_opt = KANLayer(in_dim=3, out_dim=2)
-    torch.manual_seed(0)
-    layer_ref = KANLayer(in_dim=3, out_dim=2)
-    noises = (
-        (torch.rand(layer_ref.num + 1, layer_ref.in_dim, layer_ref.out_dim) - 1 / 2)
-        * 0.5
-        / layer_ref.num
-    )
-    c_ref_init = _reference_curve2coef(
-        layer_ref.grid[:, layer_ref.k : -layer_ref.k].permute(1, 0),
-        noises,
-        layer_ref.grid,
-        layer_ref.k,
+    x_knots = layer_opt.grid[:, layer_opt.k : -layer_opt.k].permute(1, 0)
+    mat64 = _reference_b_batch(x_knots.double(), layer_opt.grid.double(), layer_opt.k)
+    mat64 = mat64.permute(1, 0, 2)
+    rhs64 = noises.double().permute(1, 0, 2)
+    c_ref_init = (
+        torch.linalg.lstsq(mat64, rhs64, driver="gelsd")
+        .solution.transpose(1, 2)
+        .float()
     )
     assert torch.allclose(layer_opt.coef, c_ref_init, atol=1e-4, rtol=1e-4)
     assert layer_opt.coef.abs().max() < 1.0
+    y_knots = coef2curve(x_knots, layer_opt.grid, layer_opt.coef, layer_opt.k)
+    assert torch.allclose(y_knots, noises, atol=1e-5, rtol=1e-4)
 
-    # Clustered samples in update_grid_from_samples must match lstsq between knots
+    # Clustered samples in update_grid_from_samples must match SVD between knots
     torch.manual_seed(1489)
     l1 = KANLayer(1, 1, num=20, grid_eps=0.02)
     _ = KANLayer(1, 1, num=20, grid_eps=0.02)
@@ -211,12 +211,21 @@ def test_kan_curve2coef_clustered_grid_update_and_extreme_out_of_grid():
     x_pos = torch.sort(x_clustered, dim=0)[0]
     y_before = coef2curve(x_pos, l1.grid, l1.coef, l1.k)
     l1.update_grid_from_samples(x_clustered)
-    c_ref_clustered = _reference_curve2coef(x_pos, y_before, l1.grid, l1.k)
+    mat_c64 = _reference_b_batch(x_pos.double(), l1.grid.double(), l1.k).permute(
+        1, 0, 2
+    )
+    rhs_c64 = y_before.double().permute(1, 0, 2)
+    c_ref_clustered = (
+        torch.linalg.lstsq(mat_c64, rhs_c64, driver="gelsd")
+        .solution.transpose(1, 2)
+        .float()
+    )
     assert torch.allclose(l1.coef, c_ref_clustered, atol=1e-4, rtol=1e-4)
     probe = torch.linspace(-1, 1, 51)[:, None]
     y_after = coef2curve(probe, l1.grid, l1.coef, l1.k)
     y_ref_probe = coef2curve(probe, l1.grid, c_ref_clustered, l1.k)
     assert l1.coef.abs().max() < 1.0
+    assert y_after.abs().max() < 1.0
     assert torch.allclose(y_after, y_ref_probe, atol=1e-4, rtol=1e-4)
 
     # Extreme out-of-grid input with tiny grid range must stay finite in forward
