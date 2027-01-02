@@ -4,7 +4,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-_MAX_FLAT_TABLE_NUMEL = 16_000_000
+_MAX_FLAT_TABLE_NUMEL = 262_144
 
 
 class embedding_cat_variables(nn.Module):
@@ -45,46 +45,54 @@ class embedding_cat_variables(nn.Module):
     def _get_cached_tensor(
         self, name: str, target_device: torch.device
     ) -> torch.Tensor:
-        key = str(target_device)
         cached = self._device_cache.get(name)
         if cached is not None and cached[0] == target_device:
             return cached[1]
-        if name == "_offsets":
-            tensor = torch.tensor(
-                self._offsets_list, dtype=torch.long, device=target_device
-            )
-        else:
-            seq_len = self.seq_len
-            lag = self.lag
-            offsets = self._offsets_list
-            pos_seq = torch.arange(0, seq_len, dtype=torch.long, device=target_device)
-            pos_fut = torch.cat(
-                (
-                    torch.zeros(seq_len - lag, dtype=torch.long, device=target_device),
-                    torch.arange(1, lag + 1, dtype=torch.long, device=target_device),
+        with torch.inference_mode(False), torch.no_grad():
+            if name == "_offsets":
+                tensor = torch.tensor(
+                    self._offsets_list, dtype=torch.long, device=target_device
                 )
-            )
-            is_fut = torch.cat(
-                (
-                    torch.zeros(seq_len - lag, dtype=torch.long, device=target_device),
-                    torch.ones(lag, dtype=torch.long, device=target_device),
-                )
-            )
-            if name == "_pos_seq":
-                tensor = pos_seq
-            elif name == "_pos_fut":
-                tensor = pos_fut
-            elif name == "_is_fut":
-                tensor = is_fut
             else:
-                tensor = torch.stack(
-                    (
-                        pos_seq + offsets[-3],
-                        pos_fut + offsets[-2],
-                        is_fut + offsets[-1],
-                    ),
-                    dim=-1,
+                seq_len = self.seq_len
+                lag = self.lag
+                offsets = self._offsets_list
+                pos_seq = torch.arange(
+                    0, seq_len, dtype=torch.long, device=target_device
                 )
+                pos_fut = torch.cat(
+                    (
+                        torch.zeros(
+                            seq_len - lag, dtype=torch.long, device=target_device
+                        ),
+                        torch.arange(
+                            1, lag + 1, dtype=torch.long, device=target_device
+                        ),
+                    )
+                )
+                is_fut = torch.cat(
+                    (
+                        torch.zeros(
+                            seq_len - lag, dtype=torch.long, device=target_device
+                        ),
+                        torch.ones(lag, dtype=torch.long, device=target_device),
+                    )
+                )
+                if name == "_pos_seq":
+                    tensor = pos_seq
+                elif name == "_pos_fut":
+                    tensor = pos_fut
+                elif name == "_is_fut":
+                    tensor = is_fut
+                else:
+                    tensor = torch.stack(
+                        (
+                            pos_seq + offsets[-3],
+                            pos_fut + offsets[-2],
+                            is_fut + offsets[-1],
+                        ),
+                        dim=-1,
+                    )
         self._device_cache[name] = (target_device, tensor)
         return tensor
 
@@ -92,23 +100,20 @@ class embedding_cat_variables(nn.Module):
         self, x: torch.Tensor, target_device: torch.device
     ) -> torch.Tensor:
         num_vars = x.size(2)
-        if num_vars > len(self.cat_n_embd) - 3:
+        total_layers = len(self.cat_n_embd)
+        if num_vars > total_layers:
             raise ValueError(
-                f"Expected at most {len(self.cat_n_embd) - 3} categorical variables, "
-                f"got {num_vars}."
+                f"Expected at most {total_layers} variables, got {num_vars}."
             )
         x_long = x.to(device=target_device, dtype=torch.long)
         if num_vars == 0:
             return x_long
         offsets = self._get_cached_tensor("_offsets", target_device)[:num_vars]
-        shifted = x_long + offsets
-        # Validate per-column bounds before flat-table lookup so out-of-range indices
-        # cannot silently alias neighboring categorical columns.
         limits = x_long.new_tensor(self.cat_embeds[:num_vars], device=target_device)
         invalid = (x_long < 0) | (x_long >= limits)
         if bool(invalid.any()):
             raise IndexError("Categorical index out of range for embedding table.")
-        return shifted
+        return x_long + offsets
 
     def forward(self, x: torch.Tensor | int, device: torch.device) -> torch.Tensor:
         """All components of x are concatenated with 3 new variables for data augmentation, in the order:
@@ -150,10 +155,14 @@ class embedding_cat_variables(nn.Module):
                 indices[:, :, :num_vars] = self._prepare_user_indices(x, target_device)
             indices[:, :, num_vars:] = pos_indices
 
-        return self._lookup_embeddings(indices, target_device)
+        return self._lookup_embeddings(indices, target_device, has_trailing_pos=True)
 
     def _lookup_embeddings(
-        self, indices: torch.Tensor, target_device: torch.device
+        self,
+        indices: torch.Tensor,
+        target_device: torch.device,
+        *,
+        has_trailing_pos: bool = False,
     ) -> torch.Tensor:
         layers = self.cat_n_embd
         d_model = layers[0].embedding_dim
@@ -169,9 +178,23 @@ class embedding_cat_variables(nn.Module):
             dtype=dtype,
             device=target_device,
         )
-        offsets = self._get_cached_tensor("_offsets", target_device)[:num_vars]
-        for idx, layer in enumerate(layers):
-            out[:, :, idx] = layer(indices[:, :, idx] - offsets[idx])
+        offsets = self._get_cached_tensor("_offsets", target_device)
+        if num_vars == len(layers):
+            for idx in range(num_vars):
+                out[:, :, idx] = layers[idx](indices[:, :, idx] - offsets[idx])
+        elif has_trailing_pos:
+            num_user = num_vars - 3
+            for idx in range(num_user):
+                out[:, :, idx] = layers[idx](indices[:, :, idx] - offsets[idx])
+            for j in range(3):
+                out_idx = num_user + j
+                layer_idx = -3 + j
+                out[:, :, out_idx] = layers[layer_idx](
+                    indices[:, :, out_idx] - offsets[layer_idx]
+                )
+        else:
+            for idx in range(num_vars):
+                out[:, :, idx] = layers[idx](indices[:, :, idx] - offsets[idx])
         return out
 
     def get_pos_seq(self, bs):
