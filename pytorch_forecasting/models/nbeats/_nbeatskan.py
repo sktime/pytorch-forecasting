@@ -7,6 +7,7 @@ from typing import Optional
 import torch
 from torch import nn
 
+from pytorch_forecasting.layers._kan._kan_layer import KANLayer
 from pytorch_forecasting.layers._nbeats._blocks import (
     NBEATSGenericBlockKAN,
     NBEATSSeasonalBlockKAN,
@@ -347,11 +348,14 @@ class NBeatsKAN(NBeatsAdapter):
             return
 
         for block in self.net_blocks:
+            if not block.outputs:
+                continue
             # updation logic taken from
             # https://github.com/KindXiaoming/pykan/blob/master/kan/MultKAN.py#L2682
             for i, layer in enumerate(block.fc):
-                # update basis KAN layers' grid
-                layer.update_grid_from_samples(block.outputs[i])
+                if isinstance(layer, KANLayer):
+                    # update basis KAN layers' grid
+                    layer.update_grid_from_samples(block.outputs[i])
             # update theta backward and theta forward KAN layers' grid
             block.theta_b_fc.update_grid_from_samples(block.outputs[i + 1])
             block.theta_f_fc.update_grid_from_samples(block.outputs[i + 1])

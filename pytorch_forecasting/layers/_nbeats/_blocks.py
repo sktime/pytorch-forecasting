@@ -329,6 +329,7 @@ class NBEATSBlockKAN(nn.Module):
             out_dim=thetas_dim,
             **self.kan_params,
         )
+        self.outputs: list[torch.Tensor] = []
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -344,17 +345,19 @@ class NBEATSBlockKAN(nn.Module):
         torch.Tensor
             Output tensor after processing through the block.
         """
-        # save outputs to be used in updating grid in kan layers during training
-        # outputs logic taken from
-        # https://github.com/KindXiaoming/pykan/blob/master/kan/MultKAN.py#L2682
-        self.outputs = []
-        self.outputs.append(x.clone().detach())
-        for layer in self.fc:
-            x = layer(x)  # Pass data through the current layer
-            # storing outputs for updating grids of self.fc when using KAN
-            self.outputs.append(x.clone().detach())
-        # storing for updating grids of theta_b_fc and theta_f_fc when using KAN
-        self.outputs.append(x.clone().detach())
+        if self.training:
+            # save outputs to be used in updating grid in kan layers during training
+            # outputs logic taken from
+            # https://github.com/KindXiaoming/pykan/blob/master/kan/MultKAN.py#L2682
+            self.outputs = [x.detach().clone()]
+            for layer in self.fc:
+                x = layer(x)  # Pass data through the current layer
+                # storing outputs for updating grids of self.fc when using KAN
+                self.outputs.append(x.detach().clone())
+        else:
+            self.outputs = []
+            for layer in self.fc:
+                x = layer(x)
         return x  # Return final output
 
 
