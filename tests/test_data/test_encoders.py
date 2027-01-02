@@ -179,6 +179,49 @@ def test_GroupNormalizer_single_observation_group(scale_by_group):
     assert torch.isclose(decoded, torch.tensor(data.b.iloc[-1]), atol=1e-5).all()
 
 
+@pytest.mark.parametrize("normalizer_class", [TorchNormalizer, EncoderNormalizer])
+def test_standard_scale_same_for_all_input_types(normalizer_class):
+    """Standard scaling gives the same scale for pandas, numpy and torch input."""
+    values = [1.0, 2.0, 3.0, 4.0]
+    expected = np.std(values, ddof=1)
+    for data in [pd.Series(values), np.array(values), torch.tensor(values)]:
+        scale = normalizer_class(method="standard").fit(data).scale_
+        assert np.isclose(float(scale), expected, atol=2e-3), type(data)
+
+
+def test_GroupNormalizer_standard_scale_with_and_without_groups():
+    """One group holding all rows gets the same scale as no groups at all."""
+    data = pd.DataFrame(dict(a=[1, 1, 1, 1], b=[1.0, 2.0, 3.0, 4.0]))
+    no_groups = GroupNormalizer(method="standard").fit(data.b, data)
+    with_groups = GroupNormalizer(groups=["a"], method="standard").fit(data.b, data)
+    assert np.isclose(no_groups.norm_["scale"], with_groups.norm_["scale"].iloc[0])
+
+
+@pytest.mark.parametrize(
+    "data", [np.array([5.0]), pd.Series([5.0]), torch.tensor([5.0])]
+)
+def test_standard_scale_single_value_is_finite(data):
+    """A single value has no sample standard deviation, so the scale falls back
+    to eps instead of NaN."""
+    normalizer = TorchNormalizer(method="standard").fit(data)
+    assert np.isfinite(float(normalizer.scale_))
+    assert np.allclose(np.asarray(normalizer.transform(data)), 0.0)
+
+
+def test_EncoderNormalizer_single_value_scale_window_is_finite():
+    """``max_length`` can leave one value for the scale."""
+    data = np.array([5.0, 6.0])
+    normalizer = EncoderNormalizer(method="standard", max_length=[2, 1]).fit(data)
+    assert np.isfinite(normalizer.transform(data)).all()
+
+
+def test_GroupNormalizer_single_value_without_groups_is_finite():
+    data = pd.DataFrame(dict(b=[5.0]))
+    normalizer = GroupNormalizer(method="standard")
+    assert np.allclose(normalizer.fit_transform(data.b, data), 0.0)
+    assert np.isfinite(normalizer.get_parameters([])).all()
+
+
 def test_EncoderNormalizer_with_limited_history():
     data = torch.rand(100)
     normalizer = EncoderNormalizer(max_length=[1, 2]).fit(data)
