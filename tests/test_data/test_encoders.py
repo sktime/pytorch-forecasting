@@ -154,6 +154,12 @@ def test_GroupNormalizer(kwargs, groups):
         ).all(), "Inverse transform should reverse transform"
 
 
+def test_GroupNormalizer_rejects_unsupported_method():
+    """``identity`` was accepted, but values were scaled with the robust method."""
+    with pytest.raises(ValueError, match="TorchNormalizer"):
+        GroupNormalizer(method="identity")
+
+
 @pytest.mark.parametrize("scale_by_group", [False, True])
 def test_GroupNormalizer_single_observation_group(scale_by_group):
     """A group with one observation has no standard deviation.

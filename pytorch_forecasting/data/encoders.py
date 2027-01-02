@@ -1006,6 +1006,12 @@ class GroupNormalizer(TorchNormalizer):
                   can be defined to provide a torch distribution transform for inverse transformations.
 
         """  # noqa: E501
+        if method not in ["standard", "robust"]:
+            raise ValueError(
+                'GroupNormalizer supports method "standard" or "robust", but found '
+                f"{method!r}. To leave values unscaled, use "
+                'TorchNormalizer(method="identity").'
+            )
         self.groups = groups
         self._groups = list(groups) if groups is not None else []
         self.scale_by_group = scale_by_group
