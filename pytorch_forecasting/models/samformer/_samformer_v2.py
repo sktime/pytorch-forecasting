@@ -173,6 +173,8 @@ class Samformer(BaseModel):
         out = self.linear_forecaster(out)
 
         out = out.transpose(1, 2)
+        if self.use_revin:
+            out = self.revin(out, mode="denorm")
 
         target_predictions = out[:, :, -1]  # (batch_size, max_prediction_length)
 
