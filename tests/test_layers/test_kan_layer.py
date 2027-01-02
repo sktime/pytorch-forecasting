@@ -154,6 +154,11 @@ def test_kan_layer_dtypes(dtype):
 
 @pytest.mark.parametrize("autocast_dtype", [torch.bfloat16, torch.float16])
 def test_kan_layer_autocast_and_empty_batch_and_narrow_fp16_grid(autocast_dtype):
+    if autocast_dtype == torch.float16:
+        ver_parts = torch.__version__.split("+")[0].split(".")[:2]
+        if tuple(int(p) for p in ver_parts) < (2, 3):
+            pytest.skip("CPU float16 autocast requires PyTorch >= 2.3")
+
     torch.manual_seed(5)
     layer = KANLayer(in_dim=3, out_dim=2, num=5, k=3)
     x = torch.randn(8, 3)
@@ -161,6 +166,11 @@ def test_kan_layer_autocast_and_empty_batch_and_narrow_fp16_grid(autocast_dtype)
         out = layer(x)
     assert out.shape == (8, 2)
     assert torch.isfinite(out).all()
+
+    with torch.no_grad(), torch.amp.autocast("cpu", dtype=autocast_dtype):
+        out_ng = layer(x)
+    assert out_ng.shape == (8, 2)
+    assert torch.isfinite(out_ng).all()
 
     # Empty batch must not crash on reshape
     empty_out = layer(torch.empty(0, 3))
@@ -171,3 +181,50 @@ def test_kan_layer_autocast_and_empty_batch_and_narrow_fp16_grid(autocast_dtype)
     x_fp16 = torch.linspace(0.0, 1e-5, 6, dtype=torch.float16).unsqueeze(1)
     b_fp16 = b_batch(x_fp16, narrow_grid, k=3)
     assert torch.isfinite(b_fp16).all()
+
+
+def test_kan_curve2coef_clustered_grid_update_and_extreme_out_of_grid():
+    # Default KANLayer init (underdetermined) must match SVD lstsq reference
+    torch.manual_seed(0)
+    layer_opt = KANLayer(in_dim=3, out_dim=2)
+    torch.manual_seed(0)
+    layer_ref = KANLayer(in_dim=3, out_dim=2)
+    noises = (
+        (torch.rand(layer_ref.num + 1, layer_ref.in_dim, layer_ref.out_dim) - 1 / 2)
+        * 0.5
+        / layer_ref.num
+    )
+    c_ref_init = _reference_curve2coef(
+        layer_ref.grid[:, layer_ref.k : -layer_ref.k].permute(1, 0),
+        noises,
+        layer_ref.grid,
+        layer_ref.k,
+    )
+    assert torch.allclose(layer_opt.coef, c_ref_init, atol=1e-4, rtol=1e-4)
+    assert layer_opt.coef.abs().max() < 1.0
+
+    # Clustered samples in update_grid_from_samples must match lstsq between knots
+    torch.manual_seed(1489)
+    l1 = KANLayer(1, 1, num=20, grid_eps=0.02)
+    _ = KANLayer(1, 1, num=20, grid_eps=0.02)
+    x_clustered = torch.cat([torch.linspace(-1, 1, 8), torch.randn(56) * 0.01])[:, None]
+    x_pos = torch.sort(x_clustered, dim=0)[0]
+    y_before = coef2curve(x_pos, l1.grid, l1.coef, l1.k)
+    l1.update_grid_from_samples(x_clustered)
+    c_ref_clustered = _reference_curve2coef(x_pos, y_before, l1.grid, l1.k)
+    assert torch.allclose(l1.coef, c_ref_clustered, atol=1e-4, rtol=1e-4)
+    probe = torch.linspace(-1, 1, 51)[:, None]
+    y_after = coef2curve(probe, l1.grid, l1.coef, l1.k)
+    y_ref_probe = coef2curve(probe, l1.grid, c_ref_clustered, l1.k)
+    assert l1.coef.abs().max() < 1.0
+    assert torch.allclose(y_after, y_ref_probe, atol=1e-4, rtol=1e-4)
+
+    # Extreme out-of-grid input with tiny grid range must stay finite in forward
+    layer_tiny = KANLayer(in_dim=1, out_dim=1, num=10, grid_range=[0.0, 1e-30])
+    x_far = torch.tensor([[1e10]], requires_grad=True)
+    y_grad = layer_tiny(x_far)
+    assert torch.isfinite(y_grad).all()
+    with torch.no_grad():
+        y_ng = layer_tiny(x_far.detach())
+    assert torch.isfinite(y_ng).all()
+    assert torch.allclose(y_grad, y_ng, atol=1e-6, rtol=1e-6)

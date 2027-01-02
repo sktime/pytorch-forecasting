@@ -82,9 +82,10 @@ def b_batch(x, grid, k=0):
             v_l.add_(v_r)
             val = v_l
         else:
-            val = (x_w - g_l) * inv_l * val[:, :, :-1] + (g_r - x_w) * inv_r * val[
-                :, :, 1:
-            ]
+            val = (
+                val[:, :, :-1] * (x_w - g_l) * inv_l
+                + val[:, :, 1:] * (g_r - x_w) * inv_r
+            )
 
     return val.to(out_dtype) if work_dtype != out_dtype else val
 
@@ -146,32 +147,14 @@ def curve2coef(x_eval, y_eval, grid, k):
     mat = b_batch(x_eval, grid, k).transpose(0, 1)  # (in_dim, batch, n_coef)
     rhs = y_eval.permute(1, 0, 2).to(mat)  # (in_dim, batch, out_dim)
 
-    # Factor A^T A once per input dimension instead of expanding across out_dim
-    # (reduces factorizations from in_dim * out_dim to in_dim), with condition
-    # and backward-residual certification falling back to lstsq on rank-deficient
-    # or underdetermined slices.
-    if (
-        mat.dtype in (torch.float32, torch.float64)
-        and mat.size(1) >= mat.size(2)
-        and mat.size(2) > 0
-    ):
-        at = mat.transpose(-1, -2)
-        ata = torch.bmm(at, mat)
-        atb = torch.bmm(at, rhs)
-        chol, info = torch.linalg.cholesky_ex(ata)
-        tol = 1e-6 if mat.dtype == torch.float32 else 1e-12
-        res_tol = 1e-4 if mat.dtype == torch.float32 else 1e-10
-        if bool((info == 0).all()):
-            ata_diag = ata.diagonal(dim1=-2, dim2=-1)
-            chol_diag = chol.diagonal(dim1=-2, dim2=-1)
-            if bool(((ata_diag > 0) & (chol_diag.pow(2) > tol * ata_diag)).all()):
-                coef_chol = torch.cholesky_solve(atb, chol)
-                resid = (torch.bmm(mat, coef_chol) - rhs).abs().amax(dim=(-2, -1))
-                rhs_scale = rhs.abs().amax(dim=(-2, -1)).clamp_min(1.0)
-                if bool((resid <= res_tol * rhs_scale).all()):
-                    return coef_chol.transpose(1, 2)
-
-    coef = torch.linalg.lstsq(mat, rhs).solution.transpose(1, 2)
+    # Batched SVD least squares on CPU (gelsd) handles underdetermined, clustered,
+    # and rank-deficient B-spline systems with minimum-norm solutions while also
+    # avoiding CPU gelsy driver bugs on older PyTorch releases; factorizes once
+    # per input dimension instead of expanding across out_dim.
+    if mat.size(1) == 0:
+        return rhs.new_zeros((mat.size(0), rhs.size(2), mat.size(2)))
+    driver = None if mat.is_cuda else "gelsd"
+    coef = torch.linalg.lstsq(mat, rhs, driver=driver).solution.transpose(1, 2)
     return coef
 
 
