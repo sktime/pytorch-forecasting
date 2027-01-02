@@ -42,26 +42,36 @@ def test_reparam_large_kernel_conv_fft_parity_eval_and_train(
     )
     x = torch.randn(4, total_c, seq_len, requires_grad=True)
 
-    # Train mode (autograd + BN stats update)
+    # Train mode (autograd + BN stats update) using independent copies and
+    # nonuniform upstream gradients so BN gradients are genuinely tested.
+    import copy
+
+    ref_mod = copy.deepcopy(mod)
+    x_ref = x.detach().clone().requires_grad_(True)
     mod.train()
+    ref_mod.train()
+
+    # Keep BatchNorm running stats identical before comparing outputs
     out = mod(x)
-    ref = _reference_reparam_conv(mod, x)
+    ref = _reference_reparam_conv(ref_mod, x_ref)
     assert out.shape == ref.shape
     assert torch.allclose(out, ref, atol=1e-5, rtol=1e-5)
 
-    out.sum().backward()
+    grad_w = torch.randn_like(out)
+    (out * grad_w).sum().backward()
     gx_opt = x.grad.clone()
     gw_big_opt = mod.lkb_origin[0].weight.grad.clone()
     gw_sm_opt = mod.small_conv[0].weight.grad.clone()
+    assert gw_big_opt.abs().max() > 0
+    assert gw_sm_opt.abs().max() > 0
 
-    x.grad = None
-    ref.sum().backward()
-    assert torch.allclose(gx_opt, x.grad, atol=1e-4, rtol=1e-4)
+    (ref * grad_w).sum().backward()
+    assert torch.allclose(gx_opt, x_ref.grad, atol=1e-4, rtol=1e-4)
     assert torch.allclose(
-        gw_big_opt, mod.lkb_origin[0].weight.grad, atol=1e-4, rtol=1e-4
+        gw_big_opt, ref_mod.lkb_origin[0].weight.grad, atol=1e-4, rtol=1e-4
     )
     assert torch.allclose(
-        gw_sm_opt, mod.small_conv[0].weight.grad, atol=1e-4, rtol=1e-4
+        gw_sm_opt, ref_mod.small_conv[0].weight.grad, atol=1e-4, rtol=1e-4
     )
 
     # Eval mode (no_grad in-place path + grad-enabled eval path + non-affine BN)
@@ -147,3 +157,72 @@ def test_modern_tcn_block_forward_backward_and_state_dict():
     expected_keys = set(block.state_dict().keys())
     assert "dwconv.lkb_origin.0.weight" in expected_keys
     assert "dwconv.small_conv.0.weight" in expected_keys
+
+
+def test_reparam_large_kernel_conv_tracing_hooks_bn_mode_and_small_gt_large(
+    monkeypatch,
+):
+    import torch.nn.utils.prune as prune
+
+    torch.manual_seed(3)
+    # 1. Tracing / ONNX export must bypass FFT path cleanly for large kernels
+    mod = ReparamLargeKernelConv(
+        64, 64, kernel_size=51, stride=1, groups=64, small_kernel_size=5
+    ).eval()
+    x = torch.randn(2, 64, 48)
+    trace_fn = getattr(torch.jit, "trace", None)
+    if trace_fn is not None:
+        traced = trace_fn(mod, x)
+        with torch.no_grad():
+            assert torch.allclose(traced(x), mod(x), atol=1e-5, rtol=1e-5)
+    with monkeypatch.context() as mp:
+        mp.setattr(torch.jit, "is_tracing", lambda: True)
+        assert not mod._can_use_fft(x)
+        with torch.no_grad():
+            assert torch.allclose(mod(x), _reference_reparam_conv(mod, x), atol=1e-5)
+
+    # 2. small_kernel_size > kernel_size falls back cleanly across short/long lengths
+    mod_rev = ReparamLargeKernelConv(
+        16, 16, kernel_size=15, stride=1, groups=16, small_kernel_size=51
+    ).eval()
+    with torch.no_grad():
+        for seq_len in (9, 64, 200):
+            xr = torch.randn(2, 16, seq_len)
+            assert torch.allclose(
+                mod_rev(xr), _reference_reparam_conv(mod_rev, xr), atol=1e-5, rtol=1e-5
+            )
+
+    # 3. Forward pre-hooks (e.g. PyTorch pruning) stay active via spatial fallback
+    mod_prune = ReparamLargeKernelConv(
+        16, 16, kernel_size=31, stride=1, groups=16, small_kernel_size=5
+    )
+    prune.l1_unstructured(mod_prune.lkb_origin[0], name="weight", amount=0.3)
+    xp1 = torch.randn(2, 16, 40, requires_grad=True)
+    yp1 = mod_prune(xp1)
+    ref_p1 = _reference_reparam_conv(mod_prune, xp1)
+    assert torch.allclose(yp1, ref_p1, atol=1e-5, rtol=1e-5)
+    with torch.no_grad():
+        mod_prune.lkb_origin[0].weight_orig.mul_(2.0)
+    xp2 = torch.randn(2, 16, 40, requires_grad=True)
+    yp2 = mod_prune(xp2)
+    yp2.sum().backward()
+    assert mod_prune.lkb_origin[0].weight_orig.grad is not None
+
+    # 4. Individually trained BatchNorm must not be folded into eval shortcut
+    mod_mix = ReparamLargeKernelConv(
+        16, 16, kernel_size=31, stride=1, groups=16, small_kernel_size=5
+    )
+    mod_mix.eval()
+    mod_mix.lkb_origin[1].train()
+    xm = torch.randn(4, 16, 48)
+    out_mix = mod_mix(xm)
+    assert mod_mix.lkb_origin[1].num_batches_tracked.item() == 1
+    ref_mix_mod = ReparamLargeKernelConv(
+        16, 16, kernel_size=31, stride=1, groups=16, small_kernel_size=5
+    )
+    ref_mix_mod.load_state_dict(mod_mix.state_dict())
+    ref_mix_mod.eval()
+    ref_mix_mod.lkb_origin[1].train()
+    with torch.no_grad():
+        ref_mix = ref_mix_mod.lkb_origin(xm) + ref_mix_mod.small_conv(xm)
+    assert torch.allclose(out_mix, ref_mix, atol=1e-5, rtol=1e-5)

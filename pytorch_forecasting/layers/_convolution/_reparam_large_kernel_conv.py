@@ -109,10 +109,13 @@ class ReparamLargeKernelConv(nn.Module):
 
     def _can_use_fft(self, x: torch.Tensor) -> bool:
         return (
-            self.stride == 1
+            not torch.jit.is_tracing()
+            and not torch.onnx.is_in_onnx_export()
+            and self.stride == 1
             and self.groups == self.in_channels == self.out_channels
             and self.groups > 1
             and self.kernel_size >= _FFT_MIN_KERNEL_SIZE
+            and self.small_kernel_size <= self.kernel_size
             and self.kernel_size % 2 == 1
             and self.small_kernel_size % 2 == 1
             and x.dim() == 3
@@ -122,6 +125,14 @@ class ReparamLargeKernelConv(nn.Module):
             and self.lkb_origin[0].weight.dtype == x.dtype
             and self.lkb_origin[0].padding_mode == "zeros"
             and self.small_conv[0].padding_mode == "zeros"
+            and not self.lkb_origin._forward_hooks
+            and not self.lkb_origin._forward_pre_hooks
+            and not self.lkb_origin[0]._forward_hooks
+            and not self.lkb_origin[0]._forward_pre_hooks
+            and not self.small_conv._forward_hooks
+            and not self.small_conv._forward_pre_hooks
+            and not self.small_conv[0]._forward_hooks
+            and not self.small_conv[0]._forward_pre_hooks
         )
 
     def _forward_fft(self, x: torch.Tensor) -> torch.Tensor:
@@ -134,7 +145,9 @@ class ReparamLargeKernelConv(nn.Module):
         transforms into the kernel spectra and runs a single ``irfft``.
         """
         seq_len = x.size(-1)
-        l_fft = _next_smooth_fft_len(seq_len + self.kernel_size - 1)
+        l_fft = _next_smooth_fft_len(
+            seq_len + max(self.kernel_size, self.small_kernel_size) - 1
+        )
         pad_big = self.kernel_size // 2
         pad_sm = self.small_kernel_size // 2
 
@@ -147,6 +160,8 @@ class ReparamLargeKernelConv(nn.Module):
 
         if (
             not self.training
+            and not bn_big.training
+            and not bn_sm.training
             and bn_big.track_running_stats
             and bn_sm.track_running_stats
             and bn_big.running_var is not None
