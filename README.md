@@ -122,7 +122,7 @@ training = TimeSeriesDataSet(
 )
 
 # create validation dataset using the same normalization techniques as for the training dataset
-validation = TimeSeriesDataSet.from_dataset(training, data, min_prediction_idx=training.index.time.max() + 1, stop_randomization=True)
+validation = TimeSeriesDataSet.from_dataset(training, data, min_prediction_idx=training.decoded_index.time_idx_last.max() + 1, stop_randomization=True)
 
 # convert datasets to dataloaders for training
 batch_size = 128
